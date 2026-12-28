@@ -1,0 +1,100 @@
+---
+name: rexide-picker
+description: Set up, check and use rexide's fuzzy picker in Rex. Use when the user asks to install or configure the picker, when Ctrl+Alt+F or another picker key does nothing, when picked files land in the wrong form (for example @path in Claude Code or a quoted path in a shell), or when a script or agent should let the user choose files, lines or items (`rexide pick`).
+---
+
+# rexide picker
+
+rexide is a fuzzy picker for Rex. It opens over the focused block, lists
+files, grep matches, buffers or any list, and hands the choice to the
+program in that block in its own form: `@path` for Claude Code, a quoted
+path for a shell; in Neovim, Vim and neorex it opens the file through the
+editor's plugin, never by typing keys.
+
+## Check it first
+
+Run `rexide doctor` in the Rex block where the picker misbehaves. It
+checks the binary, the server, rg and bat, the Rex config, which app
+adapter that block gets, and whether an editor is registered for it. Each
+line that isn't ✓ says what to run.
+
+- `✗ config`: run `rexide setup`, then `rex config reload`.
+- `✗ block … rexide_picker_adapter`: the config isn't loaded, or is an
+  older rexide's: `rexide setup`, then `rex config reload`.
+- The picker says `needs Rex server 1.1.0-preview.2 or later`: the Rex
+  server is too old for Lua blocks. Tell the user; don't try to work
+  around it.
+- `! server … runs X, this is Y`: an older server; the picker replaces it
+  on its next open, or `rexide serve --replace`.
+- `! rg` / `! bat`: install them for speed, .gitignore and colours.
+
+Don't run `rex config check` to test the config: it runs the config's side
+effects. `rex config reload` is the way to load it.
+
+## Set it up
+
+`rexide setup` writes a block between `-- >>> rexide` and `-- <<< rexide`
+in `~/.config/rex/init.lua` (keeping a `.bak`), and replaces that block on
+later runs. `rexide setup --print` shows it without writing.
+
+Keys: Ctrl+Alt+F files, Ctrl+Alt+G live grep, Ctrl+Alt+B buffers,
+Ctrl+Alt+C changed files (git status), Ctrl+Alt+R resume. In the picker,
+`?` lists every key. Follow links, maximize and the next layout have no key
+by default: bind them with `keys = { [KEY] = "toggle_follow" }`, or
+`"toggle_maximize"` or `"cycle_layout"`.
+
+Options go in `setup` in init.lua (see the README's Configure
+section, and docs/configure.md for layouts and adapters):
+
+```lua
+require("rexide.picker").setup({
+  bin = "/path/to/rexide",
+  layout = { preset = "ivy" },            -- default, vertical, vscode, telescope, select, dropdown, ivy, ivy_split, sidebar, …
+  layouts = { "default", "ivy", "sidebar" },  -- what the cycle_layout action steps through
+  formatters = { file = { filename_first = true } },
+  hidden = true,                          -- list dot files
+  keys = { ["ctrl+l"] = "cycle_layout" },
+  bind = { files = "ctrl+p" },
+  sources = { todo = { extends = "grep", search = "TODO|FIXME" } },
+  adapters = { claude = { enter = { file = { submit = "@{relpath|cc} " } } } },
+})
+```
+
+Each source gets an action `rexide_<name>`, for the palette and `rex do`.
+Bind keys through `bind`, which binds functions: a key bound to an action's
+name does nothing from a Mac or Windows app on another machine (it runs
+actions from its own bundled server's config), while a key bound to a
+function is sent to the server that owns the pane. If a picker key does
+nothing from a laptop but `rex do rexide_files` works, that's the cause:
+check `rex keymap` on the server shows the key as `client.key.forward`.
+
+## Let the user choose, from a script or an agent
+
+`rexide pick` opens the picker over the current block (`$REX_BLOCK`) and
+prints the choice, one per line. It exits 130 if the user cancels.
+
+```sh
+rexide pick files                     # paths, relative to here
+rexide pick grep --query TODO         # path:line for each match
+printf 'staging\nproduction\n' | rexide pick - --title Deploy   # any lines
+git branch --format='%(refname:short)' | rexide pick -
+rexide pick - --as jsonl --json < items.jsonl   # {"text", "path", "line", "data"} in, JSON out
+```
+
+Use it to ask the user to choose files or one of several options instead of
+guessing. It needs a Rex block: outside one it says so.
+
+## Editors
+
+- **Neovim and neorex:** put `share/rexide/nvim` on the runtimepath and call
+  `require("rexide").setup()`. This needs a neorex release after 0.3.3, which
+  sets `vim.g.neorex_panes`.
+- **Vim 9:** put `share/rexide/vim` on the runtimepath.
+
+Files picked over the editor then open in it: Enter edits, Ctrl+S and Ctrl+V
+split, Ctrl+T opens a tab and Ctrl+Q fills the quickfix list. In neorex they
+open in the window of the pane picked over. The buffers picker (Ctrl+Alt+B)
+lists the editor's buffers. The footer says
+`⏎ open → Neovim` (or Vim, neorex) when it's registered; if it says
+`open → Neovim` with a note that it "isn't registered", the plugin isn't
+loaded. Pickers open with Rex's keys; the plugins only receive.

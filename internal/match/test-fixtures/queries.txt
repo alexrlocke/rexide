@@ -1,0 +1,25 @@
+nixosmodsshd
+sshd
+ssh nix
+default.nix
+pkgs/by-name
+^pkgs
+.nix$
+'python
+!test nix
+go | rust
+fbb
+zshc
+mod
+README
+lib/
+xyzzy
+servi netw
+Makefile
+kde plasma
+^nixos/tests ^
+foo bar
+pkgs top-level all
+cargo lock
+patch$
+LICENSE
