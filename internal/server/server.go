@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -35,7 +36,7 @@ import (
 
 // Version is the version of the server. The picker block restarts a server
 // whose version differs from its own. Release builds set it with -ldflags.
-var Version = "0.1.0"
+var Version = "0.2.0"
 
 // Options configures a server.
 type Options struct {
@@ -202,8 +203,8 @@ func New(opts Options) *Server {
 	}
 	bat := opts.Bat
 	if bat == "" {
-		bat, _ = lookPath("bat")
-	} else if p, err := lookPath(bat); err == nil {
+		bat, _ = exec.LookPath("bat")
+	} else if p, err := exec.LookPath(bat); err == nil {
 		bat = p
 	} else {
 		bat = ""
@@ -369,16 +370,6 @@ type method struct {
 	fn        proto.Handler
 }
 
-// Methods returns the name and a one-line description of each method that the
-// server supports.
-func Methods() [][2]string {
-	var out [][2]string
-	for _, m := range (&Server{}).methods() {
-		out = append(out, [2]string{m.name, m.doc})
-	}
-	return out
-}
-
 func (s *Server) methods() []method {
 	return []method{
 		{"hello", "{} → {version, protocol, pid, rg, bat}", s.hello},
@@ -388,6 +379,7 @@ func (s *Server) methods() []method {
 		{"picker.open", "{spec, origin, resume?} → {id, title, query, cursor, state}", s.pickerOpen},
 		{"picker.query", "{id, query, offset, limit, width} → page", s.pickerQuery},
 		{"picker.preview", "{id, pos, width, height, top?} → preview", s.pickerPreview},
+		{"preview.get", "{path, directory?, line? | text, title?, width, height, top?} → preview: a file, directory or text outside any picker", s.previewGet},
 		{"picker.toggle", "{id, name} → state: hidden, ignored, follow, regex or live", s.pickerToggle},
 		{"picker.select", "{id, how, pos} → state: toggle, all or clear", s.pickerSelect},
 		{"picker.chosen", "{id, pos, all?} → {items, root}: what an action acts on", s.pickerChosen},
@@ -395,7 +387,6 @@ func (s *Server) methods() []method {
 		{"picker.resume", "{name?} → resume state of the last picker (or of source name)", s.pickerResume},
 		{"picker.stage", "{token, spec} → {}: leave a spec (stdin items) for the picker opened with token", s.pickerStage},
 		{"picker.wait", "{id | token} → result: wait for a picker to close", s.pickerWait},
-		{"frecency.add", "{paths} → {}: record visits", s.frecencyAdd},
 		{"recent.list", "{max?} → {paths}", s.recentList},
 		{"receiver.register", "{kind, name, pids?, blocks, cwd, file?, verbs?, kinds?, sources?} → {version}: an app takes picks for its blocks (again: replaces)", s.receiverRegister},
 		{"receiver.find", "{block?, pids?, verb?, kind?} → receiver or null: who takes a pick there", s.receiverFind},
@@ -817,6 +808,38 @@ func (s *Server) pickerPreview(ctx context.Context, c *proto.Conn, raw json.RawM
 	return pv, nil
 }
 
+// previewGet returns a preview of a file, a directory or some text. Unlike
+// pickerPreview, it doesn't need an open picker.
+func (s *Server) previewGet(ctx context.Context, c *proto.Conn, raw json.RawMessage) (any, error) {
+	p, err := proto.Decode[struct {
+		Path      string `json:"path"`
+		Directory string `json:"directory"`
+		Line      int    `json:"line"`
+		Text      string `json:"text"`
+		Title     string `json:"title"`
+		Width     int    `json:"width"`
+		Height    int    `json:"height"`
+		Top       int    `json:"top"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	it := picker.Item{Kind: picker.KindFile, Path: expandHome(p.Path), Line: p.Line}
+	root := expandHome(p.Directory)
+	if p.Text != "" {
+		it = picker.Item{Kind: picker.KindItem, Text: p.Title, Preview: p.Text}
+	} else if !filepath.IsAbs(it.Abs(root)) {
+		// Don't resolve the path against the server's own working directory,
+		// which has nothing to do with the caller.
+		return nil, proto.Errorf(proto.CodeBadParams, "a preview needs a path or a text, and a relative path also needs a directory")
+	}
+	pv := s.pv.Get(preview.Request{Item: it, Root: root, Width: p.Width, Height: p.Height, Top: p.Top})
+	if p.Title != "" {
+		pv.Title = p.Title
+	}
+	return pv, nil
+}
+
 func (s *Server) pickerToggle(ctx context.Context, c *proto.Conn, raw json.RawMessage) (any, error) {
 	p, err := proto.Decode[struct {
 		ID   string `json:"id"`
@@ -1054,16 +1077,6 @@ func (s *Server) pickerWait(ctx context.Context, c *proto.Conn, raw json.RawMess
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-}
-
-func (s *Server) frecencyAdd(ctx context.Context, c *proto.Conn, raw json.RawMessage) (any, error) {
-	p, err := proto.Decode[struct {
-		Paths []string `json:"paths"`
-	}](raw)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{}, s.frec.Add(p.Paths...)
 }
 
 func (s *Server) recentList(ctx context.Context, c *proto.Conn, raw json.RawMessage) (any, error) {

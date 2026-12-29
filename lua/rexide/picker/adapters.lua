@@ -70,7 +70,6 @@ M.builtins = {
 
 -- The fields of an origin that a match can test.
 local fields = { "name", "argv0", "path", "invoked_path", "flavor", "title", "cwd" }
-M.fields = fields
 
 -- field returns a field of the origin in the form used for matching. It
 -- removes the "-" that a login shell adds to argv0.
@@ -227,7 +226,6 @@ local function rel(abs, dir)
 	end
 	return abs
 end
-M.rel = rel
 
 -- vars(item, origin) returns the template fields of an item.
 function M.vars(item, origin)
@@ -298,7 +296,6 @@ function M.editor_command(template, items)
 end
 
 local sinks = { "insert", "submit", "open", "run", "print" }
-M.sinks = sinks
 
 -- entry(adapter, kind) returns the adapter's entry for a kind of item. If it
 -- has none, entry returns the one from the default adapter.

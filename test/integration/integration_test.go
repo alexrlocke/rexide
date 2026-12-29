@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -140,7 +141,7 @@ func start(t *testing.T, extraOptions ...string) *env {
 	}
 	write(t, filepath.Join(d, "init.lua"), fmt.Sprintf(`local lua = %q
 package.path = lua .. "/?.lua;" .. lua .. "/?/init.lua;" .. package.path
-require("rexide.picker").setup({ bin = %q, bind = false, layouts = { "default", "vertical", "ivy_split" }, keys = { ["ctrl+l"] = "cycle_layout" }, %s })
+require("rexide.picker").setup({ bin = %q, bind = false, %s })
 `, lua, e.bin, strings.Join(extraOptions, ", ")))
 
 	cmd := exec.Command(e.rex, "server", "run", "--listen", "unix://"+e.sock, "--state-dir", filepath.Join(d, "state"),
@@ -333,7 +334,8 @@ func (e *env) waitWithout(t *testing.T, block, gone string) {
 }
 
 // openPicker runs a picker action over block. It returns the picker's block
-// once it has drawn.
+// once it has drawn. If the picker has a preview, use openPanes to get that
+// block too.
 func (e *env) openPicker(t *testing.T, block, action string, args map[string]any) string {
 	t.Helper()
 	argv := []string{"do", action, "-b", block}
@@ -345,12 +347,14 @@ func (e *env) openPicker(t *testing.T, block, action string, args map[string]any
 		Blocks []string `json:"block_ids"`
 	}
 	out := e.r(t, argv...)
-	if err := json.Unmarshal([]byte(out), &res); err != nil || len(res.Blocks) != 1 {
+	if err := json.Unmarshal([]byte(out), &res); err != nil || len(res.Blocks) == 0 {
 		t.Fatalf("rex do %s: %s", action, out)
 	}
 	p := res.Blocks[0]
-	e.resize(t, p)
-	// Every layout shows the hint in the footer once it has drawn.
+	for _, b := range res.Blocks {
+		e.resize(t, b)
+	}
+	// The status line shows what Enter does once the picker has drawn.
 	e.waitFor(t, p, "⏎")
 	return p
 }
@@ -360,7 +364,36 @@ func (e *env) openPicker(t *testing.T, block, action string, args map[string]any
 func (e *env) typeQuery(t *testing.T, picker, q, want string) {
 	t.Helper()
 	e.typeRaw(t, picker, q)
-	e.waitFor(t, picker, "▌  "+want)
+	e.waitCurrentRow(t, picker, want)
+}
+
+var (
+	// highlightRE matches the background of the picker's current row. The two
+	// colours are for a light and a dark theme.
+	highlightRE = regexp.MustCompile(`\x1b\[[0-9;]*48;5;(252|237)m`)
+	// styleRE matches any escape sequence that styles text.
+	styleRE = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+)
+
+// waitCurrentRow waits until the text of the picker's current row starts with
+// want. It ignores the mark of a selected item. It returns the index of the row
+// on the screen.
+func (e *env) waitCurrentRow(t *testing.T, picker, want string) int {
+	t.Helper()
+	deadline := time.Now().Add(wait)
+	for {
+		s := e.r(t, "capture", "-b", picker, "--format=vt")
+		for i, line := range strings.Split(s, "\n") {
+			text := strings.TrimLeft(styleRE.ReplaceAllString(line, ""), " ●")
+			if highlightRE.MatchString(line) && strings.HasPrefix(text, want) {
+				return i
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%q is never the current row; the screen:\n%s", want, e.screen(t, picker))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // typeRaw types q into the picker one key at a time.
@@ -442,9 +475,6 @@ func TestPickInto(t *testing.T) {
 		// hint is the footer's description of what Enter does.
 		hint string
 		want string
-		// split reports whether the picker opens as a split instead of a
-		// float.
-		split bool
 	}{
 		{name: "bash: a path quoted for the shell", argv: []string{"/bin/bash", "--norc", "--noprofile"}, ready: "$",
 			action: "rexide_files", query: "notes", row: "docs/My Notes.md", hint: "path → bash", want: "'docs/My Notes.md'"},
@@ -454,8 +484,6 @@ func TestPickInto(t *testing.T) {
 			action: "rexide_files", query: "notes", row: "docs/My Notes.md", hint: "@path → Claude Code", want: `@"docs/My Notes.md"`},
 		{name: "Claude Code: a grep hit is @path#Lline", argv: []string{"{fake}/claude"},
 			action: "rexide_grep", query: "line two", row: "docs/My Notes.md", hint: "@path#L1 → Claude Code", want: `@"docs/My Notes.md#L2"`},
-		{name: "a split layout", argv: []string{"/bin/bash", "--norc", "--noprofile"}, ready: "$",
-			action: "rexide_files", args: map[string]any{"layout": "ivy_split"}, query: "btxt", row: "b.txt", hint: "path → bash", want: "b.txt", split: true},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -470,20 +498,6 @@ func TestPickInto(t *testing.T) {
 			picker := e.openPicker(t, block, tc.action, tc.args)
 			e.typeQuery(t, picker, tc.query, tc.row)
 			e.waitFor(t, picker, tc.hint)
-			if tc.split {
-				var originLayer, pickerLayer string
-				for _, b := range e.blocks(t, session) {
-					if b.ID == block {
-						originLayer = b.Layer
-					}
-					if b.ID == picker {
-						pickerLayer = b.Layer
-					}
-				}
-				if originLayer == "" || originLayer != pickerLayer {
-					t.Fatalf("the picker's layer is %q, the block's %q: want a split beside it", pickerLayer, originLayer)
-				}
-			}
 			e.r(t, "send-key", "-b", picker, "enter")
 			e.gone(t, session, picker)
 			e.waitFor(t, block, tc.want)
@@ -491,99 +505,33 @@ func TestPickInto(t *testing.T) {
 	}
 }
 
-// TestPreview checks that the preview stays inside its box. A line that is too
-// wide, including its line number, must stop at the border.
-func TestPreview(t *testing.T) {
-	e := start(t)
-	cases := []struct {
-		name  string
-		args  map[string]any
-		query string
-		row   string
-		// shown is text that the preview shows once it has drawn.
-		shown string
-	}{
-		{name: "lines wider than the box, beside the list", query: "widetxt", row: "wide.txt", shown: "1 wide wide"},
-	}
-	for i, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, block := e.session(t, fmt.Sprintf("p%d", i), "/bin/bash", "--norc", "--noprofile")
-			e.waitFor(t, block, "$")
-			picker := e.openPicker(t, block, "rexide_files", tc.args)
-			e.typeQuery(t, picker, tc.query, tc.row)
-			s := e.waitFor(t, picker, tc.shown)
-			// The preview is the box on the right, so each row must end at its
-			// border.
-			for n, line := range strings.Split(s, "\n") {
-				if line == "" {
-					continue
-				}
-				r := []rune(line)
-				if last := r[len(r)-1]; !strings.ContainsRune("│╮╯─", last) {
-					t.Fatalf("row %d runs past the preview's border (ends in %q):\n%s", n+1, last, s)
-				}
-			}
-			e.r(t, "send-key", "-b", picker, "escape")
-		})
-	}
-}
-
-// TestBorders draws the picker with each border style and a footer.
-func TestBorders(t *testing.T) {
-	e := start(t)
-	cases := []struct {
-		name   string
-		layout map[string]any
-		// want holds text that the picker shows once it has drawn.
-		want []string
-	}{
-		{name: "double", layout: map[string]any{"border": "double"}, want: []string{"╔", "╝"}},
-		{name: "bold", layout: map[string]any{"border": "bold"}, want: []string{"┏", "┛"}},
-		{name: "single", layout: map[string]any{"border": "single"}, want: []string{"┌", "┘"}},
-		{name: "a footer on the bottom border", layout: map[string]any{"footer": "{title} footer", "footer_pos": "right"},
-			want: []string{" Files footer ╯"}},
-	}
-	for i, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, block := e.session(t, fmt.Sprintf("b%d", i), "/bin/bash", "--norc", "--noprofile")
-			e.waitFor(t, block, "$")
-			picker := e.openPicker(t, block, "rexide_files", map[string]any{
-				"layout": map[string]any{"preset": "vertical", "layout": tc.layout},
-			})
-			for _, w := range tc.want {
-				e.waitFor(t, picker, w)
-			}
-			e.r(t, "send-key", "-b", picker, "escape")
-		})
-	}
-}
-
-// TestRexPreset checks that the rex preset draws no lines, and that the picker
-// follows the terminal's theme. With the default options, every colour must come
-// from the palette, so there must be no RGB colours.
-func TestRexPreset(t *testing.T) {
+// TestTheme checks that the picker and the preview draw no lines, and use the
+// colours of the terminal's palette. They must not use RGB colours, because
+// those don't change with the user's theme.
+func TestTheme(t *testing.T) {
 	e := start(t)
 	write(t, filepath.Join(e.work, "code.go"), "package code\n\nfunc Code() {}\n")
 	_, block := e.session(t, "rex", "/bin/bash", "--norc", "--noprofile")
 	e.waitFor(t, block, "$")
-	picker := e.openPicker(t, block, "rexide_files", map[string]any{"layout": "rex"})
+	picker, preview := e.openPanes(t, block, nil)
 	e.waitFor(t, picker, "Files")
 	e.typeRaw(t, picker, "codego")
-	s := e.waitFor(t, picker, " 1 package code")
-	for _, want := range []string{" ❯ codego", "\n     code.go", "^O preview  ^/ keys   1/"} {
+	e.waitFor(t, preview, "1 package code")
+	s := e.waitFor(t, picker, "\n   code.go")
+	for _, want := range []string{" ❯ codego", "^O preview  ^/ keys   1/"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("no %q:\n%s", want, s)
 		}
 	}
-	if strings.ContainsAny(s, "╭╮╰╯─│▌▘▝▖▗") {
+	if s += e.screen(t, preview); strings.ContainsAny(s, "╭╮╰╯─│▌▘▝▖▗") {
 		t.Fatalf("want no lines and no marker:\n%s", s)
 	}
 	// bat colours the preview shortly after the plain text appears.
-	const coloured = "\x1b[38;5;5m\x1b[48;5;0mpackage"
+	colouredRE := regexp.MustCompile(`\x1b\[[0-9;]*38;5;5m[^\x1b]*package`)
 	deadline := time.Now().Add(wait)
 	for {
-		s = strings.ReplaceAll(e.r(t, "capture", "-b", picker, "--format=vt"), "\x1b[0m", "")
-		if strings.Contains(s, coloured) {
+		s = e.r(t, "capture", "-b", preview, "--format=vt")
+		if colouredRE.MatchString(s) {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -591,7 +539,7 @@ func TestRexPreset(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if strings.Contains(s, "38;2;") || strings.Contains(s, "48;2;") {
+	if s += e.r(t, "capture", "-b", picker, "--format=vt"); strings.Contains(s, "38;2;") || strings.Contains(s, "48;2;") {
 		t.Fatalf("the picker uses RGB colours:\n%q", s)
 	}
 	e.typeRaw(t, picker, "zzz")
@@ -599,47 +547,37 @@ func TestRexPreset(t *testing.T) {
 	e.r(t, "send-key", "-b", picker, "escape")
 }
 
-// TestCycleLayout presses a key that is bound to cycle_layout. A float changes
-// to another float in place. A change to a split opens the picker again with
-// the same query.
-func TestCycleLayout(t *testing.T) {
-	e := start(t)
-	session, block := e.session(t, "cycle", "/bin/bash", "--norc", "--noprofile")
+// TestInputBottom puts the input below the list. The best match must be just
+// above the input, with the next ones above it.
+func TestInputBottom(t *testing.T) {
+	t.Parallel()
+	e := start(t, `layout = { input = "bottom" }`)
+	for _, n := range []string{"item1", "item2", "item3"} {
+		write(t, filepath.Join(e.work, n+".md"), n+"\n")
+	}
+	_, block := e.session(t, "input", "/bin/bash", "--norc", "--noprofile")
 	e.waitFor(t, block, "$")
 	picker := e.openPicker(t, block, "rexide_files", nil)
-	e.typeQuery(t, picker, "btxt", "b.txt")
-
-	// Both default and vertical are floats, so the block stays the same.
-	e.r(t, "send-key", "-b", picker, "ctrl+l")
-	e.waitFor(t, picker, "layout: vertical")
-	e.waitFor(t, picker, "▌  b.txt")
-
-	// ivy_split is a split, so the picker opens again and keeps its query.
-	e.r(t, "send-key", "-b", picker, "ctrl+l")
-	e.gone(t, session, picker)
-	var split blockInfo
-	deadline := time.Now().Add(wait)
-	for split.ID == "" {
-		var origin string
-		for _, b := range e.blocks(t, session) {
-			if b.ID == block {
-				origin = b.Layer
-			}
-		}
-		for _, b := range e.blocks(t, session) {
-			if b.Flavor == "dev.rexide.picker" && b.Layer == origin {
-				split = b
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no picker opened beside the block; blocks: %+v", e.blocks(t, session))
-		}
-		time.Sleep(50 * time.Millisecond)
+	e.typeRaw(t, picker, "itemmd")
+	e.waitFor(t, picker, " 3/")
+	first := e.waitCurrentRow(t, picker, "item")
+	if rows := strings.Split(e.screen(t, picker), "\n"); !strings.Contains(rows[first+2], "❯ itemmd") {
+		t.Fatalf("the best match isn't above the input:\n%s", strings.Join(rows, "\n"))
 	}
-	e.resize(t, split.ID)
-	e.waitFor(t, split.ID, "> btxt")
-	e.waitFor(t, split.ID, "▌  b.txt")
-	e.r(t, "send-key", "-b", split.ID, "escape")
+	// Up and down follow the screen. Tab goes to the next item, which is above.
+	for _, step := range []struct {
+		key string
+		row int
+	}{{"up", first - 1}, {"tab", first - 2}, {"down", first - 1}} {
+		e.r(t, "send-key", "-b", picker, step.key)
+		deadline := time.Now().Add(wait)
+		for e.waitCurrentRow(t, picker, "item") != step.row {
+			if time.Now().After(deadline) {
+				t.Fatalf("after %s, the current row isn't %d:\n%s", step.key, step.row, e.screen(t, picker))
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
 }
 
 // TestToggleKeys checks the default keys of the toggles, the plain path and
@@ -664,27 +602,22 @@ func TestToggleKeys(t *testing.T) {
 			e.typeRaw(t, picker, tc.query)
 			e.waitFor(t, picker, "No results")
 			e.r(t, "send-key", "-b", picker, tc.key)
-			e.waitFor(t, picker, "▌  "+tc.row)
+			e.waitCurrentRow(t, picker, tc.row)
 			e.r(t, "send-key", "-b", picker, "escape")
 		})
 	}
 
-	t.Run("preview, plain path and earlier queries", func(t *testing.T) {
+	t.Run("plain path and earlier queries", func(t *testing.T) {
 		picker := e.openPicker(t, block, "rexide_files", nil)
 		e.typeQuery(t, picker, "btxt", "b.txt")
-		e.waitFor(t, picker, "bravo")
-		e.r(t, "send-key", "-b", picker, "ctrl+o")
-		e.waitWithout(t, picker, "bravo")
-		e.r(t, "send-key", "-b", picker, "ctrl+o")
-		e.waitFor(t, picker, "bravo")
 		e.r(t, "send-key", "-b", picker, "shift+enter")
 		e.waitFor(t, block, "b.txt")
 
 		picker = e.openPicker(t, block, "rexide_files", nil)
 		e.r(t, "send-key", "-b", picker, "shift+up")
-		e.waitFor(t, picker, "> btxt")
+		e.waitFor(t, picker, "❯ btxt")
 		e.r(t, "send-key", "-b", picker, "shift+down")
-		e.waitWithout(t, picker, "> btxt")
+		e.waitWithout(t, picker, "❯ btxt")
 		e.r(t, "send-key", "-b", picker, "escape")
 	})
 

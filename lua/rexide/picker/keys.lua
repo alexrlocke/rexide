@@ -5,8 +5,8 @@
 
 local M = {}
 
--- The default keys. The actions toggle_follow, toggle_maximize and
--- cycle_layout have no key by default.
+-- The default keys. The actions toggle_follow and toggle_maximize have no key
+-- by default.
 M.defaults = {
 	["enter"] = "confirm",
 	["shift+enter"] = "insert_plain",
@@ -22,8 +22,8 @@ M.defaults = {
 	["ctrl+u"] = "list_scroll_up",
 	["pagedown"] = "list_scroll_down",
 	["pageup"] = "list_scroll_up",
-	["ctrl+home"] = "list_top",
-	["ctrl+end"] = "list_bottom",
+	["ctrl+home"] = "list_first",
+	["ctrl+end"] = "list_last",
 	["ctrl+f"] = "preview_scroll_down",
 	["ctrl+b"] = "preview_scroll_up",
 	["tab"] = "select_and_next",
@@ -39,6 +39,7 @@ M.defaults = {
 	["ctrl+x"] = "toggle_ignored",
 	["ctrl+r"] = "toggle_regex",
 	["ctrl+o"] = "toggle_preview",
+	["ctrl+l"] = "cycle_preview",
 	["shift+up"] = "history_back",
 	["shift+down"] = "history_forward",
 	["ctrl+/"] = "help",
@@ -50,20 +51,20 @@ M.descriptions = {
 	confirm = "act on the item (what the footer says)",
 	insert_plain = "insert the plain path, whatever the app",
 	cancel = "close",
-	list_down = "next item", list_up = "previous item",
-	list_scroll_down = "page down", list_scroll_up = "page up",
-	list_top = "first item", list_bottom = "last item",
+	list_down = "move down", list_up = "move up",
+	list_scroll_down = "move down a page", list_scroll_up = "move up a page",
+	list_first = "first item", list_last = "last item",
 	preview_scroll_down = "scroll the preview down", preview_scroll_up = "scroll the preview up",
-	select_and_next = "select, and move down", select_and_prev = "select, and move up",
+	select_and_next = "select, and go to the next item", select_and_prev = "select, and go to the previous item",
 	select_all = "select every match (again: none)",
 	open = "open in the editor", open_split = "open in a split", open_vsplit = "open in a vertical split",
 	open_tab = "open in a tab", qflist = "send every match to the quickfix list (or insert them)",
 	cycle_target = "open here / in a new editor / in a running editor",
 	toggle_live = "live grep / filter the matches",
 	toggle_hidden = "hidden files", toggle_ignored = "ignored files", toggle_follow = "follow links",
-	toggle_regex = "regex / fixed text", toggle_preview = "show the preview", toggle_maximize = "full window",
+	toggle_regex = "regex / fixed text", toggle_preview = "show or hide the preview", toggle_maximize = "full window",
 	history_back = "previous query", history_forward = "next query",
-	cycle_layout = "next layout (setup's layouts)",
+	cycle_preview = "move the preview: right, bottom, left, top",
 	help = "these keys",
 }
 

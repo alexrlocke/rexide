@@ -10,7 +10,7 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      version = "0.1.0";
+      version = "0.2.0";
 
       # the source without build outputs, caches and editor files
       src = pkgs: pkgs.lib.fileset.toSource {

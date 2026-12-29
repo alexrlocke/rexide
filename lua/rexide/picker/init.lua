@@ -34,24 +34,26 @@ local state = {
 	actions = {},
 	callbacks = {},
 	next_cb = 0,
+	next_pair = 0,
 	setup = false,
 }
-M._state = state
+
+-- The layout of the sources that usually have a short list.
+local small_layout = { width = 0.5, height = 0.4, preview = false }
 
 -- The built-in sources. A source is a table of picker options.
 M.builtin_sources = {
 	files = { source = "files", title = "Files" },
 	grep = { source = "grep", title = "Grep" },
-	buffers = { source = "buffers", title = "Buffers", layout = { preset = "select", hidden = {} } },
+	buffers = { source = "buffers", title = "Buffers", layout = small_layout },
 	recent = { source = "recent", title = "Recent" },
 	git_status = { source = "git_status", title = "Git Status" },
-	select = { source = "items", title = "Select", layout = "select" },
+	select = { source = "items", title = "Select", layout = small_layout },
 }
 local builtin_order = { "files", "grep", "buffers", "recent", "git_status" }
 
 -- The default options for setup.
 local defaults = {
-	layout = { preset = layout.default_preset },
 	matcher = { smartcase = true, filename_bonus = true, frecency = true },
 	formatters = { file = { filename_first = false, truncate = "left", icons = false } },
 	hidden = false,
@@ -59,7 +61,15 @@ local defaults = {
 	follow = false,
 }
 
-local function merge(a, b) return layout.merge(a or {}, b or {}) end
+-- merge returns a with the values of b on top. It merges nested tables too, and
+-- treats a list as a table with numbers as its keys.
+local function merge(a, b)
+	if type(b) ~= "table" then return b end
+	local out = {}
+	for k, v in pairs(type(a) == "table" and a or {}) do out[k] = v end
+	for k, v in pairs(b) do out[k] = merge(out[k], v) end
+	return out
+end
 
 local function log(...)
 	local t = {}
@@ -149,9 +159,9 @@ function M.resolve(name)
 		local own = {}
 		for k, v in pairs(s) do own[k] = v end
 		own.extends = nil
-		-- A source's own layout replaces the one it would inherit.
-		if own.layout ~= nil then base.layout = nil end
-		return merge(base, own)
+		local out = merge(base, own)
+		out.layout = layout.combine(base.layout, s.layout)
+		return out
 	end
 	local src = go(name)
 	if not src.source then
@@ -161,13 +171,11 @@ function M.resolve(name)
 	end
 	local g = state.opts
 	local out = merge(merge(defaults, {
-		layout = g.layout, matcher = g.matcher, formatters = g.formatters,
+		matcher = g.matcher, formatters = g.formatters,
 		hidden = g.hidden, ignored = g.ignored, follow = g.follow,
 		keys = g.keys,
 	}), src)
-	-- A source's layout replaces the one from setup instead of merging with
-	-- it.
-	if src.layout ~= nil then out.layout = src.layout end
+	out.layout = layout.combine(g.layout, src.layout)
 	out.name = name
 	return out
 end
@@ -194,7 +202,6 @@ local function find_block(view, id)
 		end
 	end
 end
-M._find_block = find_block
 
 function M.origin(ctx)
 	-- client is the app that opened the picker.
@@ -274,12 +281,13 @@ function M.open(name, ctx, args)
 	-- the hint when the server names that app.
 	local receiver_hint = not args.print and not src.confirm
 
-	local spec_layout = args.layout or src.layout
-	local l = layout.resolve(spec_layout, { cols = cols, rows = rows, source = name }, state.opts.presets)
-	local place = layout.placement(l, cols, rows)
-	-- The preset's name is used by cycle_layout and the {layout} token. It is
-	-- nil for a custom layout.
-	local layout_name = layout.name(spec_layout, { cols = cols, rows = rows, source = name })
+	local l = layout.combine(src.layout, args.layout)
+	-- Two panes side by side need a window that is wide enough to read them.
+	l.side = l.side or (cols >= 100 and "right" or "bottom")
+	-- This ID connects the picker to its preview. See preview.lua. The time makes it
+	-- different from the IDs that were used before the config was last loaded.
+	state.next_pair = state.next_pair + 1
+	local pair = os.time() .. "-" .. state.next_pair
 
 	local root = args.root or src.root
 	if type(root) == "function" then root = root(origin) end
@@ -296,34 +304,26 @@ function M.open(name, ctx, args)
 	}
 	if spec.source == "grep" and spec.live == nil then spec.live = spec.search == nil end
 	local config = {
-		spec = spec, layout = layout.wire(l), keys = keymod.build(src), origin = origin, adapter = adapter.name,
-		hint = hint, receiver_hint = receiver_hint, kind = kind, title = src.title, bin = state.bin, version = M.VERSION, token = args.token,
-		resume = args.resume, query = args.query, theme = state.opts.theme, prompt = src.prompt or state.opts.prompt,
+		spec = spec, layout = l, cols = cols, rows = rows, bounds = layout.bounds(l, cols, rows), pair = pair,
+		keys = keymod.build(src), origin = origin, adapter = adapter.name,
+		hint = hint, receiver_hint = receiver_hint, kind = kind, title = src.title, token = args.token,
+		resume = args.resume, query = args.query, prompt = src.prompt or state.opts.prompt,
 		source = name, session_id = ctx.session_id, print = args.print,
-		layout_name = layout_name, layouts = state.opts.layouts or layout.cycle,
-		split = place.kind == "split",
 	}
-	local options = { config = rex.json.encode(config) }
-	local block = { block = { flavor = M.FLAVOR, options = options } }
-	local res, err
-	if place.kind == "split" then
-		local horizontal = place.position == "left" or place.position == "right"
-		local before = place.position == "left" or place.position == "top"
-		local share = place.size / math.max(place.total, 1)
-		res, err = rex.call("session.new_split", {
-			session_id = ctx.session_id, anchor_id = ctx.block_id,
-			direction = horizontal and "horizontal" or "vertical",
-			side = before and "before" or "after",
-			ratio = before and share or (1 - share),
-			focus = true, layout = block,
-		})
-	else
-		config.bounds = layout.bounds(place, cols, rows)
-		options.config = rex.json.encode(config)
-		res, err = rex.call("session.new_layer", {
-			session_id = ctx.session_id, bounds = config.bounds, focus = true, layout = block,
-		})
+	local picker = { block = { flavor = M.FLAVOR, label = src.title, options = { config = rex.json.encode(config) } } }
+	local node, picker_first = picker, true
+	-- A list of items has a preview only if the source asks for one.
+	if l.shown ~= false and (spec.source ~= "items" or src.preview) then
+		local split, preview = layout.split(l), layout.preview_block(pair)
+		picker_first = split.side == "after"
+		node = { split = {
+			direction = split.direction, ratio = split.ratio,
+			before = picker_first and picker or preview, after = picker_first and preview or picker,
+		} }
 	end
+	local res, err = rex.call("session.new_layer", {
+		session_id = ctx.session_id, bounds = config.bounds, focus = true, layout = node,
+	})
 	if not res then
 		if tostring(err):find("flavor not found", 1, true) then
 			-- Rex does not support Lua blocks, or the picker's plugin has not
@@ -335,31 +335,14 @@ function M.open(name, ctx, args)
 	-- Let the app that shows the session set the size of the block. Only the
 	-- owner of a block can size it.
 	rex.call("session.disown_block", { session_id = ctx.session_id, block_ids = res.block_ids })
-	return { block_ids = res.block_ids }
-end
-
--- relayout(ctx, args) switches an open picker to the preset args.layout. It is
--- used by cycle_layout.
---
--- If the picker is a float and stays one, relayout returns the new layout and
--- bounds. Otherwise the picker has to open again, so it returns reopen = true.
--- The block then closes the picker, which saves its query, and calls relayout
--- with open = true.
-function M.relayout(ctx, args)
-	local name = args.layout
-	local octx = { session_id = args.session_id, block_id = args.block, client_id = args.client }
-	local okv, view = pcall(rex.call, "session.view", { session_id = octx.session_id })
-	if not okv then view = nil end
-	local cols, rows = window(octx, view)
-	local l = layout.resolve(name, { cols = cols, rows = rows, source = args.source }, state.opts.presets)
-	local place = layout.placement(l, cols, rows)
-	if args.open then
-		return M.open(args.source, octx, { layout = name, resume = true, print = args.print })
+	local ids = res.block_ids
+	if not picker_first then
+		-- Rex focuses the first block, which is the preview. Focus the picker, and
+		-- return its ID first.
+		ids = { ids[2], ids[1] }
+		rex.call("session.focus_block", { session_id = ctx.session_id, block_id = ids[1] })
 	end
-	if place.kind == "float" and not args.split then
-		return { layout = layout.wire(l), bounds = layout.bounds(place, cols, rows), layout_name = name }
-	end
-	return { reopen = true }
+	return { block_ids = ids }
 end
 
 -- Sinks: what happens to the chosen items.
@@ -661,7 +644,7 @@ function M._action(name)
 		keywords = "rexide picker " .. name:gsub("_", " "),
 		category = "Picker",
 		args = { type = "object", properties = {
-			root = { type = "string" }, query = { type = "string" }, layout = { type = "string" },
+			root = { type = "string" }, query = { type = "string" }, layout = { type = "object" },
 			token = { type = "string" }, print = { type = "boolean" },
 		} },
 		run = function(ctx, args) return M.open(name, ctx, args) end,
@@ -693,10 +676,9 @@ end
 --
 --   bin         the rexide binary (default: "rexide" on PATH)
 --   rg, bat     the rg and bat binaries that the server runs
---   layout      a preset name, a layout table, or a function({ cols, rows }) that
---               returns one. See layout.lua.
---   presets     your own layout presets, by name
---   layouts     the presets that cycle_layout steps through
+--   layout      where the input and the preview go, and the size of the picker:
+--               { input, preview, width, height, preview_size }. See "Layout" in
+--               docs/configure.md.
 --   matcher     { smartcase, filename_bonus, frecency }
 --   formatters  { file = { filename_first, truncate, icons } }
 --   hidden, ignored, follow
@@ -710,8 +692,7 @@ end
 --   bind        { files = "ctrl+alt+f", ... }, or false for no keys
 --   theme       { match = { fg = 5, bold = true }, ... }. See "Colours" in
 --               docs/configure.md.
---   prompt      the text before the input (default: the prompt of the layout,
---               or "> " if it has none)
+--   prompt      the text before the input (default: "❯ ")
 --   start       set to false to start the server only when it is first needed
 function M.setup(opts)
 	opts = opts or {}
@@ -721,7 +702,10 @@ function M.setup(opts)
 	for name, s in pairs(opts.sources or {}) do M.source(name, s) end
 	for name, p in pairs(opts.adapters or {}) do M.adapter(name, p) end
 	if opts.start ~= false then M.start(false) end
-	rex.plugin({ name = "rexide_picker", module = "rexide.picker.block" })
+	-- Both blocks need these options. They are settings of the plugin, because the
+	-- preview can also open without a picker.
+	rex.plugin({ name = "rexide_picker", module = "rexide.picker.block",
+		settings = { bin = state.bin, version = M.VERSION, theme = opts.theme } })
 
 	rex.action({
 		name = "rexide_picker_start",
@@ -752,20 +736,13 @@ function M.setup(opts)
 		category = "Picker",
 		args = { type = "object", properties = {
 			source = { type = "string" }, root = { type = "string" }, query = { type = "string" },
-			layout = { type = "string" }, token = { type = "string" }, print = { type = "boolean" },
+			layout = { type = "object" }, token = { type = "string" }, print = { type = "boolean" },
 		} },
 		run = function(ctx, args)
 			args = args or {}
 			if args.source == "resume" then return M.resume(ctx) end
 			return M.open(args.source or "files", ctx, args)
 		end,
-	})
-	rex.action({
-		name = "rexide_picker_relayout",
-		title = "Picker: change layout (internal)",
-		description = "Used by the picker block's cycle_layout: switch it to another layout preset.",
-		category = "Picker",
-		run = function(ctx, args) return M.relayout(ctx, args or {}) end,
 	})
 	rex.action({
 		name = "rexide_resume",

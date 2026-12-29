@@ -36,25 +36,25 @@ func token() string {
 
 // pickFlags holds the flags of the pick command.
 type pickFlags struct {
-	fs     *flag.FlagSet
-	block  *string
-	sess   *string
-	root   *string
-	query  *string
-	layout *string
-	rex    *string
+	fs      *flag.FlagSet
+	block   *string
+	sess    *string
+	root    *string
+	query   *string
+	preview *string
+	rex     *string
 }
 
 func newPickFlags(name string) *pickFlags {
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
 	return &pickFlags{
-		fs:     fs,
-		block:  fs.String("b", os.Getenv("REX_BLOCK"), "the Rex block to open the picker over (default $REX_BLOCK)"),
-		sess:   fs.String("s", os.Getenv("REX_SESSION"), "the Rex session (default: the block's)"),
-		root:   fs.String("root", "", "where to list files and search (default: the block's working directory)"),
-		query:  fs.String("query", "", "the starting query"),
-		layout: fs.String("layout", "", "a layout preset, such as ivy or vscode"),
-		rex:    fs.String("rex", "", "the rex CLI (default: the Rex this runs under)"),
+		fs:      fs,
+		block:   fs.String("b", os.Getenv("REX_BLOCK"), "the Rex block to open the picker over (default $REX_BLOCK)"),
+		sess:    fs.String("s", os.Getenv("REX_SESSION"), "the Rex session (default: the block's)"),
+		root:    fs.String("root", "", "where to list files and search (default: the block's working directory)"),
+		query:   fs.String("query", "", "the starting query"),
+		preview: fs.String("preview", "", "where to show the preview: right, bottom, left, top or off (default: as in the config)"),
+		rex:     fs.String("rex", "", "the rex CLI (default: the Rex this runs under)"),
 	}
 }
 
@@ -75,8 +75,12 @@ func (p *pickFlags) show(ctx context.Context, source, tok string, printResult bo
 	if *p.query != "" {
 		args["query"] = *p.query
 	}
-	if *p.layout != "" {
-		args["layout"] = *p.layout
+	switch *p.preview {
+	case "":
+	case "off":
+		args["layout"] = map[string]any{"preview": false}
+	default:
+		args["layout"] = map[string]any{"preview": *p.preview}
 	}
 	b, _ := json.Marshal(args)
 	argv := []string{"do", "rexide_pick", "-b", *p.block, "--args", string(b)}

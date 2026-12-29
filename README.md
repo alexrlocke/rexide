@@ -13,12 +13,6 @@ The action taken varies depending on the context where the picker is run.
 | Neovim, Vim, neorex | opens it through the editor's plugin |
 | ssh, tmux, anything else | inserts the plain path |
 
-The layouts and many option names are modelled on
-[snacks.nvim's picker](https://github.com/folke/snacks.nvim/blob/main/docs/picker.md),
-and the layout presets are adapted from it under the Apache License 2.0
-([licenses/snacks.nvim.txt](licenses/snacks.nvim.txt)). rexide is a separate
-project and doesn't aim for compatibility.
-
 The matching uses the [fzf](https://github.com/junegunn/fzf) Go engine, with
 bonuses for matches in the file name and frecency.
 
@@ -65,11 +59,12 @@ In the picker, `?` (with an empty query) lists every key. The main ones:
 | Ctrl+G | live grep ⇄ filter the matches |
 | Ctrl+., Ctrl+X, Ctrl+R | hidden files, ignored files, regex |
 | Ctrl+O | show or hide the preview |
+| Ctrl+L | move the preview to another side |
 | Ctrl+F, Ctrl+B | scroll the preview |
 | Shift+Up, Shift+Down | earlier queries |
 
-Following links, maximizing and switching layouts have no key by default. See
-[Keys](docs/configure.md#keys).
+The actions that follow symbolic links and maximize the picker have no key by
+default. See [Keys](docs/configure.md#keys).
 
 Search syntax is fzf's: `foo bar` (both), `'exact`, `^prefix`, `suffix$`,
 `!not`, `a | b`. Lower case matches either case; an upper-case letter makes
@@ -98,6 +93,12 @@ rexide pick - --as jsonl --json < items.jsonl
 `grep` (`path:line:col:text`) or `jsonl` (`{"text", "path", "line",
 "end_line", "data"}`).
 
+`--preview` says where to show the preview: `right`, `bottom`, `left`, `top` or
+`off`.
+
+You can also show a file in rexide's preview without opening the picker. See
+[docs/preview.md](docs/preview.md).
+
 The Claude Code skill in `skills/rexide-picker` teaches agents to use it,
 and to run `rexide doctor` when something's wrong.
 
@@ -107,7 +108,7 @@ Set your options in Rex's `init.lua`, then run `rex config reload`:
 
 ```lua
 require("rexide.picker").setup({
-  layout = { preset = "ivy" },
+  layout = { input = "bottom", preview = "right" }, -- where the input and the preview go
   hidden = true,                                -- list dot files
   editor = { "neorex", "+{line}", "{path}" },   -- the new editor that Ctrl+Y offers
   bind = { files = "ctrl+p", grep = "ctrl+/" }, -- the keys that open pickers
@@ -117,5 +118,5 @@ require("rexide.picker").setup({
 `rexide setup` replaces the block that it wrote in `init.lua`, so keep a copy of
 your options if you run it again.
 
-[docs/configure.md](docs/configure.md) covers the rest: every option, layouts,
+[docs/configure.md](docs/configure.md) covers the rest: every option, the layout,
 your own lists to pick from, and what Enter does in each app.

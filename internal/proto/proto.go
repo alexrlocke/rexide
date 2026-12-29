@@ -6,7 +6,7 @@
 //	{"v":1,"id":7,"method":"picker.query","params":{...}}         a call
 //	{"v":1,"id":7,"result":{...}}                                 its result
 //	{"v":1,"id":7,"error":{"code":"not_found","message":"..."}}   its error
-//	{"v":1,"method":"frecency.add","params":{...}}                a notice
+//	{"v":1,"method":"picker.close","params":{...}}                a notice
 //
 // Either side may call the other. A notice is a call without an ID, and gets
 // no answer. The v field is the protocol version.

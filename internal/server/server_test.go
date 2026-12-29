@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexrlocke/rexide/internal/preview"
 	"github.com/alexrlocke/rexide/internal/proto"
 )
 
@@ -173,6 +174,36 @@ func TestPickerFlow(t *testing.T) {
 		}](t, c, "picker.preview", map[string]any{"id": open.ID, "pos": 0, "width": 40, "height": 5})
 		if pv.Title != "lib/util.go" || len(pv.Lines) != 1 || pv.Lines[0][0].T != "package lib" {
 			t.Fatalf("preview = %+v", pv)
+		}
+	})
+
+	t.Run("preview of a file outside any picker", func(t *testing.T) {
+		path := filepath.Join(root, "lib/util.go")
+		cases := []struct {
+			name      string
+			params    map[string]any
+			wantTitle string
+			wantKind  string
+			wantFocus int
+			wantText  string
+		}{
+			{name: "an absolute path", params: map[string]any{"path": path, "line": 1}, wantTitle: path, wantKind: "file", wantFocus: 1, wantText: "package lib"},
+			{name: "a relative path", params: map[string]any{"path": "lib/util.go", "directory": root}, wantTitle: "lib/util.go", wantKind: "file", wantText: "package lib"},
+			{name: "text", params: map[string]any{"text": "hello", "title": "Note"}, wantTitle: "Note", wantKind: "text", wantText: "hello"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				tc.params["width"], tc.params["height"] = 40, 5
+				pv := call[preview.Preview](t, c, "preview.get", tc.params)
+				if pv.Title != tc.wantTitle || pv.Kind != tc.wantKind || pv.Focus != tc.wantFocus || len(pv.Lines) != 1 || pv.Lines[0][0].Text != tc.wantText {
+					t.Fatalf("preview = %+v", pv)
+				}
+			})
+		}
+		for name, params := range map[string]map[string]any{"no path or text": {}, "a relative path without a directory": {"path": "lib/util.go"}} {
+			if err := c.Call(context.Background(), "preview.get", params, nil); err == nil {
+				t.Fatalf("%s: want an error", name)
+			}
 		}
 	})
 

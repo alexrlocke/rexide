@@ -1,8 +1,9 @@
 -- The picker block, dev.rexide.picker.
 --
--- The block draws the rows and preview lines that the server sends, and turns
--- keys into queries and actions. The layout module decides where each window
--- goes. A short list of items is filtered here, without the server.
+-- The block shows the input and a list of items. It sends the query to the
+-- rexide server and draws the rows that come back. It filters a short list of
+-- items itself. The preview is a separate block in a pane next to this one. See
+-- preview.lua.
 --
 -- The config module (rexide.picker) opens the block with one option, config.
 -- It is a JSON object that holds the resolved spec, layout, keys, origin and
@@ -19,32 +20,18 @@
 local layout = require("rexide.picker.layout")
 local keymod = require("rexide.picker.keys")
 local focus = require("rexide.picker.focus")
-local channel = require("rexide.picker.channel")
 local fuzzy = require("rexide.picker.fuzzy")
+local paint = require("rexide.picker.paint")
+-- This also defines the preview block.
+local preview = require("rexide.picker.preview")
+local server = require("rexide.picker.server")
 
 local now = rex.time.monotonic
 local unpack = table.unpack or unpack
 local width = rex.text.width
+local call, log, debug_log = server.call, server.log, server.debug_log
+local style, trunc = paint.style, paint.trunc
 
-local function log(...)
-	local t = {}
-	for i = 1, select("#", ...) do t[#t + 1] = tostring(select(i, ...)) end
-	io.stderr:write("rexide: " .. table.concat(t, " ") .. "\n")
-end
-
--- debug_on enables the timing log. It is set when $REXIDE_DIR/debug exists.
--- This is checked in create, because draw may not read files.
-local debug_on = false
-local function check_debug()
-	local dir = os.getenv("REXIDE_DIR") or ((os.getenv("XDG_RUNTIME_DIR") or "/tmp") .. "/rexide")
-	debug_on = rex.fs.exists(dir .. "/debug")
-end
-local function dlog(...)
-	if debug_on then log(...) end
-end
-
--- The connection to the server. All picker blocks share one.
-local shared = { ch = nil }
 -- The queries typed for each source, newest last.
 local history = {}
 
@@ -53,6 +40,25 @@ local history = {}
 -- made over, client is the app that made it, and active is whether the user is
 -- in the tab.
 local editor_tabs = {}
+
+-- The open pickers, by block ID.
+local pickers = {}
+
+local check_panes
+
+-- When a pane opens, closes or moves, check the panes of each picker in that
+-- session.
+rex.on("session_view_changed", function(ctx, ev)
+	local session = ev.session_id or ctx.session_id
+	for _, self in pairs(pickers) do
+		local c = self.cache
+		-- These events often come in groups, so wait a moment and check once.
+		if c.o.session_id == session and not c.checking then
+			c.checking = true
+			self:after(0.02, function() c.checking = false check_panes(self) end)
+		end
+	end
+end)
 
 -- When a tab closes, Rex shows the tab next to it. If the user was in an
 -- editor's tab, move the focus back to the block they picked from. This is not
@@ -75,70 +81,6 @@ rex.on("session_view_changed", function(ctx, ev)
 	end
 end)
 
--- The default styles, by name. The theme option of setup replaces them one by
--- one. A number is a colour in the terminal's palette. Rex sets the palette
--- from its theme, so the picker matches the theme.
-local grey = 8
-local highlight = { light = 252, dark = 237 }
-local theme_default = {
-	match = { fg = 3, bold = true },
-	dir = { fg = grey },
-	file = {},
-	dim = { fg = grey },
-	line = { fg = 3 },
-	mark = { fg = 2 },
-	icon = {},
-	added = { fg = 2 },
-	modified = { fg = 3 },
-	deleted = { fg = 1 },
-	untracked = { fg = 6 },
-	border = { fg = grey },
-	-- The background of a "solid" border.
-	solid = { bg = highlight },
-	-- The colour of a "shadow" border.
-	shadow = { fg = 0 },
-	footer = { fg = grey },
-	title = { fg = 4, bold = true },
-	prompt = { fg = 5, bold = true },
-	counter = { fg = grey },
-	hint = { fg = grey },
-	selected = { bg = highlight },
-	cursor = { fg = 5, bold = true },
-	marked = { fg = 2, bold = true },
-	cursorline = { bg = highlight },
-	-- The background of the cards in the rex layout.
-	card = { bg = { light = 255, dark = 0 } },
-	header = { bold = true },
-	linenr = { fg = grey },
-	notice = { fg = 3, bold = true },
-}
-
--- The name of the style that fills the box being drawn, or nil if the box shows
--- the terminal's own background. draw sets it before it draws each box.
-local background
-
--- A cache of the styles that style returns.
-local styles = {}
-
--- style returns the style called name from the theme. fg and bold override its
--- colour and weight. bg is the name of another style to take the background
--- from, such as "selected". Without bg, text that has no background of its own
--- gets the background of the box.
-local function style(theme, name, fg, bold, bg)
-	local base = theme[name or ""] or {}
-	bg = bg or not base.bg and background or nil
-	local key = (name or "") .. "|" .. (fg or "") .. "|" .. (bold and "b" or "") .. "|" .. (bg or "")
-	local s = styles[key]
-	if s then return s end
-	s = rex.tui.style({
-		-- The server sends a palette colour as a string, such as "4".
-		fg = tonumber(fg) or fg or base.fg, bg = (theme[bg] or base).bg,
-		bold = bold or base.bold, dim = base.dim, italic = base.italic,
-	})
-	styles[key] = s
-	return s
-end
-
 -- region returns a part of frame. Its top left cell is x, y, which start from
 -- 1, and it is w cells wide and h cells high.
 local function region(frame, x, y, w, h)
@@ -150,12 +92,6 @@ local function region(frame, x, y, w, h)
 	return f
 end
 
-local function trunc(s, w)
-	if w <= 0 then return "" end
-	if width(s) <= w then return s end
-	return rex.text.truncate(s, w)
-end
-
 local function decode(s)
 	local ok, v = pcall(rex.json.decode, s)
 	if ok then return v end
@@ -165,39 +101,15 @@ end
 -- self.state as JSON.
 local function C(self) return self.cache end
 
-local function connect(c)
-	if shared.ch then return shared.ch end
-	local o = c.o
-	local ch, err = channel.connect({
-		bin = o.bin, version = o.version, name = "picker",
-		start = function(replace) rex.invoke("rexide_picker_start", { replace = replace }) end,
-	})
-	if not ch then return nil, err end
-	shared.ch = ch
-	return ch
-end
-
-local function call(c, method, params)
-	local ch, err = connect(c)
-	if not ch then return nil, err end
-	return ch:call(method, params)
-end
-
--- list_box returns the box of the list from the last draw.
-local function list_box(c)
-	return c.boxes and layout.find(c.boxes, "list")
-end
-
+-- list_rows returns the number of rows that the list can show.
 local function list_rows(c)
-	local b = list_box(c)
-	return b and math.max(b.h, 1) or 20
+	return c.boxes and math.max(c.boxes.list.h, 1) or 20
 end
 
--- list_width returns the width available for the text of a row. This is the
--- width of the box without the gutter, the selection mark and a space.
+-- list_width returns the width available for the text of a row. The first three
+-- cells are for the mark of a selected item and the space around it.
 local function list_width(c)
-	local b = list_box(c)
-	return b and math.max(b.w - 3, 10) or 78
+	return c.boxes and math.max(c.boxes.list.w - 3, 10) or 78
 end
 
 -- local_query filters the block's own list of items.
@@ -255,7 +167,7 @@ local function query(self, wait)
 	local h = list_rows(c)
 	local off = math.max(0, c.top - h)
 	local t0 = now()
-	local p, err = call(c, "picker.query", {
+	local p, err = call("picker.query", {
 		id = c.id, query = c.field.text, offset = off, limit = h * 3, width = list_width(c), wait = wait,
 	})
 	if not p then
@@ -268,7 +180,7 @@ local function query(self, wait)
 	c.note = p.note ~= "" and p.note or nil
 	if p.state then c.st = p.state end
 	c.cursor = math.max(0, math.min(c.cursor, c.matched - 1))
-	dlog(("lat query=%q matched=%d total=%d loading=%s partial=%s server_us=%d roundtrip_ms=%.2f"):format(
+	debug_log(("lat query=%q matched=%d total=%d loading=%s partial=%s server_us=%d roundtrip_ms=%.2f"):format(
 		c.field.text, c.matched, c.total, tostring(p.loading), tostring(p.partial), p.us or 0, (now() - t0) * 1000))
 	if (p.loading or p.partial) and not c.polling then
 		c.polling = true
@@ -296,66 +208,45 @@ local function needs_rows(c)
 	return c.top < c.rows_off or c.top + h > c.rows_off + #c.rows and c.rows_off + #c.rows < c.matched
 end
 
-local function preview_visible(c)
-	return c.boxes and layout.find(c.boxes, "preview") ~= nil
-end
-
--- pv_key returns a key for the preview that should be visible now. It includes
--- the text of the row, because another item can move to the same position when
--- the results change.
-local function pv_key(c)
+-- preview_request returns the request for the item under the cursor, or nil if
+-- there is none. See preview.lua.
+local function preview_request(c)
+	if c.matched == 0 then return nil end
+	if c.local_items then
+		local it = c.local_items[c.local_res[c.cursor + 1][1]]
+		if it.path then return preview.request({ path = it.path, line = it.line, directory = c.o.spec.root }) end
+		return preview.request({ text = it.preview or it.text, title = it.text })
+	end
+	-- The key includes the text of the row, because another item can move to the
+	-- same position when the results change.
 	local r = c.rows[c.cursor - c.rows_off + 1]
-	local t = {}
-	for _, sp in ipairs(r and r.s or {}) do t[#t + 1] = sp.t end
-	return c.cursor .. "|" .. table.concat(t) .. "|" .. c.pv_top
+	local key = { c.cursor }
+	for _, sp in ipairs(r and r.s or {}) do key[#key + 1] = sp.t end
+	return { method = "picker.preview", params = { id = c.id, pos = c.cursor }, key = table.concat(key, "|") }
 end
 
--- fetch_preview requests the preview for the item under the cursor, unless it
--- is already shown. It needs the size of the window, so it does nothing before
--- the first draw.
-local function fetch_preview(self)
-	local c = C(self)
-	if c.closed or not preview_visible(c) or c.local_items then return end
-	local key = pv_key(c)
-	if c.pv_for == key and not c.pv_pending then return end
-	local b = layout.find(c.boxes, "preview")
-	if c.matched == 0 then
-		c.pv, c.pv_for, c.pv_pending = nil, key, false
-		return
-	end
-	local t0 = now()
-	local pv = call(c, "picker.preview", { id = c.id, pos = c.cursor, width = b.w, height = b.h, top = c.pv_top })
-	dlog(("lat preview pos=%d pending=%s server_us=%d roundtrip_ms=%.2f"):format(c.cursor, tostring(pv and pv.pending), pv and pv.us or 0, (now() - t0) * 1000))
-	c.pv, c.pv_for, c.pv_pending = pv, key, pv and pv.pending
-	if pv and pv.pending and not c.pv_retry then
-		-- bat is still colouring the file, so ask again soon. Rex may delay a
-		-- redraw from a timer by up to a second when no client is attached.
-		-- Keys do not depend on this timer, because they fetch the preview
-		-- themselves.
-		c.pv_retry = true
-		self:after(0.05, function()
-			c.pv_retry = false
-			if c.closed then return end
-			c.pv_pending = true
-			fetch_preview(self)
-			self:redraw()
-		end)
-	end
+-- update_preview shows the item under the cursor in the preview, if it is open.
+-- It doesn't let Rex draw in between, so the picker and the preview change
+-- together. While the user chooses an editor, the preview stays on the file
+-- that will open.
+local function update_preview(c)
+	if not c.pane or c.closed or c.back then return end
+	local request = preview_request(c)
+	c.shown = request and request.key
+	preview.show(c.pane, request, c.t_key)
 end
 
--- want_preview fetches the preview if a draw finds that it is out of date.
--- This happens after a resize, or when a timer brings new rows.
+-- want_preview updates the preview after a draw, if the item under the cursor
+-- has changed. This happens when new rows arrive while the user isn't typing.
 local function want_preview(self)
 	local c = C(self)
-	if not preview_visible(c) or c.local_items then return end
-	if c.pv_for == pv_key(c) and not c.pv_pending then return end
-	if c.pv_scheduled then return end
+	if not c.pane or c.back or c.pv_scheduled then return end
+	local request = preview_request(c)
+	if c.shown == (request and request.key) then return end
 	c.pv_scheduled = true
 	self:after(0, function()
 		c.pv_scheduled = false
-		if c.closed then return end
-		fetch_preview(self)
-		self:redraw()
+		update_preview(c)
 	end)
 end
 
@@ -371,7 +262,7 @@ local function settle(self)
 	if c.closed or not c.boxes then return end
 	scroll(c)
 	if needs_rows(c) then query(self) end
-	fetch_preview(self)
+	update_preview(c)
 end
 
 local function flags_text(c)
@@ -384,68 +275,6 @@ local function flags_text(c)
 	if st.can_live and not st.live and st.search and st.search ~= "" then f[#f + 1] = "/" .. st.search .. "/" end
 	if (st.selected or 0) > 0 then f[#f + 1] = st.selected .. " selected" end
 	return table.concat(f, " ")
-end
-
--- draw_shadow draws a "shadow" border. It uses half blocks along the right
--- side and the bottom, and starts half a cell in from the corner.
-local function draw_shadow(frame, c, o)
-	local ss = style(c.theme, "shadow")
-	local ch = layout.chars("shadow")
-	for y = o.y, o.y + o.h - 2 do
-		frame:print(o.x + o.w - 1, y, ss(y == o.y and ch.tr or ch.v))
-	end
-	if o.w >= 2 then
-		frame:print(o.x, o.y + o.h - 1, ss(ch.bl .. string.rep(ch.h, o.w - 2) .. ch.br))
-	end
-end
-
--- place_label draws a title or footer in row y of the box o. The pos argument
--- is "left", "center" or "right".
-local function place_label(frame, c, o, y, text, pos, name)
-	text = trunc(text, math.max(0, o.w - 4))
-	local tw = width(text)
-	local x = o.x + 1
-	if pos == "center" then x = o.x + math.floor((o.w - tw) / 2)
-	elseif pos == "right" then x = o.x + o.w - tw - 1 end
-	frame:print(x, y, style(c.theme, name)(text))
-end
-
-local function draw_border(frame, c, b, vars)
-	local t, bt, l, r = b.edges[1], b.edges[2], b.edges[3], b.edges[4]
-	local o = b.outer
-	if b.fill then
-		local blank = style(c.theme, "", nil, nil, b.fill)(string.rep(" ", o.w))
-		for y = o.y, o.y + o.h - 1 do frame:print(o.x, y, blank) end
-	end
-	local bs = style(c.theme, b.border == "solid" and "solid" or "border")
-	local ch = layout.chars(b.border)
-	if b.border == "shadow" then
-		draw_shadow(frame, c, o)
-	elseif b.border then
-		if t == 1 then
-			local line = (l == 1 and ch.tl or "") .. string.rep(ch.h, math.max(0, o.w - l - r)) .. (r == 1 and ch.tr or "")
-			frame:print(o.x, o.y, bs(line))
-		end
-		if bt == 1 then
-			local line = (l == 1 and ch.bl or "") .. string.rep(ch.h, math.max(0, o.w - l - r)) .. (r == 1 and ch.br or "")
-			frame:print(o.x, o.y + o.h - 1, bs(line))
-		end
-		for y = o.y + t, o.y + o.h - 1 - bt do
-			if l == 1 then frame:print(o.x, y, bs(ch.v)) end
-			if r == 1 then frame:print(o.x + o.w - 1, y, bs(ch.v)) end
-		end
-	end
-	-- The title goes on the top border and the footer on the bottom one.
-	local title = layout.title(b.title, vars)
-	if title and t == 1 then place_label(frame, c, o, o.y, title, b.title_pos, "title") end
-	local footer = layout.title(b.footer, vars)
-	if footer and bt == 1 and b.border ~= "shadow" then
-		place_label(frame, c, o, o.y + o.h - 1, footer, b.footer_pos, "footer")
-	end
-end
-
-local function span_styled(c, sp, sel)
-	return style(c.theme, sp.s, sp.fg, sp.b, sel)(sp.t)
 end
 
 -- hint_text returns the footer text that says what Enter does.
@@ -469,11 +298,11 @@ local function count_text(c)
 	return (c.loading and "… " or "") .. c.matched .. "/" .. c.total
 end
 
--- draw_status draws the status line in the bottom row of its window. The hint,
--- or a notice, is on the left. The active modes, the keys and the count are on
--- the right. If there is not enough room, it leaves out the keys, and then cuts
--- the hint.
-local function draw_status(frame, c, b, vars)
+-- draw_status draws the status line. A notice, or else the hint, is on the
+-- left. The keys, the active modes and the count are on the right. If there
+-- isn't enough room, it leaves out the keys, and then cuts the text on the
+-- left.
+local function draw_status(frame, c, b)
 	local keys = {}
 	-- add adds the first ctrl key that runs an action, as in "^O preview". It
 	-- adds nothing if the action has no such key.
@@ -485,50 +314,26 @@ local function draw_status(frame, c, b, vars)
 	end
 	if not c.local_items then add("toggle_preview", "preview") end
 	add("help", "keys")
-	local modes = layout.title("{live} {flags}", vars)
-	local count = (modes and modes:sub(2) .. "  " or "") .. count_text(c)
-	local y = b.y + b.h - 1
+	local modes = flags_text(c)
+	if c.st and c.st.live and c.st.can_live then modes = "live" .. (modes ~= "" and " " or "") .. modes end
+	local count = (modes ~= "" and modes .. "  " or "") .. count_text(c)
 	local right = table.concat(keys, "  ") .. (#keys > 0 and "   " or "") .. count
 	local hint = c.notice or hint_text(c)
 	if width(hint) + 2 + width(right) > b.w then right = count end
 	hint = trunc(hint, b.w - width(right) - 2)
-	frame:print(b.x, y, style(c.theme, c.notice and "notice" or "hint")(hint))
-	frame:print(b.x + math.max(0, b.w - width(right)), y, style(c.theme, "counter")(right))
+	frame:print(b.x, b.y, style(c.theme, c.notice and "notice" or "hint")(hint))
+	frame:print(b.x + math.max(0, b.w - width(right)), b.y, style(c.theme, "counter")(right))
 end
 
 local function draw_input(frame, c, b)
-	local prompt = c.prompt or c.l.prompt or "> "
+	local prompt = c.prompt or "❯ "
 	local pw = width(prompt)
-	-- The status window, if there is one, shows the hint and the count instead.
-	local status = layout.find(c.boxes, "status")
-	local count = status and "" or count_text(c)
-	local hint = status and "" or c.notice or hint_text(c)
-	-- Keep 12 cells for the query. If there is no room for the hint and the
-	-- count, leave out the count, and then cut the hint.
-	local room = b.w - pw - 12
-	local right = count
-	if hint ~= "" and width(hint) + 2 + width(count) < room then
-		right = hint .. "  " .. count
-	elseif hint ~= "" and room > 8 then
-		right, count = trunc(hint, room - 1), ""
-		hint = right
-	end
-	local rw = width(right)
 	frame:print(b.x, b.y, style(c.theme, "prompt")(prompt))
-	local fw = math.max(1, b.w - pw - rw - 1)
-	local fr = region(frame, b.x + pw, b.y, fw, 1)
-	fr:field(c.field)
-	-- A field cannot take a style, so apply the background after drawing it.
-	if background then fr:apply(style(c.theme, "")) end
-	if c.l.flat and c.field.text == "" then
+	local fw = math.max(1, b.w - pw)
+	region(frame, b.x + pw, b.y, fw, 1):field(c.field)
+	if c.field.text == "" then
 		-- Leave the first cell for the cursor.
 		frame:print(b.x + pw + 1, b.y, style(c.theme, "dim")(trunc(c.title, fw - 1)))
-	end
-	local x = b.x + b.w - rw
-	if right ~= count then
-		frame:print(x, b.y, style(c.theme, c.notice and "notice" or "hint")(hint), style(c.theme, "counter")(count ~= "" and "  " .. count or ""))
-	else
-		frame:print(x, b.y, style(c.theme, "counter")(count))
 	end
 end
 
@@ -554,37 +359,33 @@ end
 
 local function draw_list(frame, c, b)
 	local h = b.h
-	local reverse = c.l.reverse
+	-- With the input below the list, the first item is at the bottom.
+	local upward = c.l.input == "bottom"
 	if c.matched == 0 then
 		local msg = c.note or (c.loading and "Loading…" or (c.id or c.local_items) and "No results" or "Starting…")
-		local x, y = b.x + 2, reverse and (b.y + h - 1) or b.y
 		msg = trunc(msg, b.w - 2)
-		if c.l.flat then
-			x, y = b.x + math.floor((b.w - width(msg)) / 2), b.y + math.floor((h - 1) / 2)
-		end
-		frame:print(x, y, style(c.theme, "dim")(msg))
+		frame:print(b.x + math.floor((b.w - width(msg)) / 2), b.y + math.floor((h - 1) / 2), style(c.theme, "dim")(msg))
 		return
 	end
 	for i = 0, h - 1 do
 		local pos = c.top + i
 		if pos >= c.matched then break end
-		local y = reverse and (b.y + h - 1 - i) or (b.y + i)
+		local y = upward and (b.y + h - 1 - i) or (b.y + i)
 		local r = c.rows[pos - c.rows_off + 1]
 		local cur = pos == c.cursor
 		local sel = cur and "selected" or nil
 		local blank = style(c.theme, "", nil, nil, sel)(" ")
-		local gutter = cur and not c.l.flat and style(c.theme, "cursor", nil, nil, sel)("▌") or blank
 		local mark = (r and r.sel) and style(c.theme, "marked", nil, nil, sel)("●") or blank
-		local parts = { gutter, mark, blank }
+		local parts = { blank, mark, blank }
 		local used = 3
 		if r then
 			for _, sp in ipairs(r.s or {}) do
-				-- A flat layout marks the current row only with a highlight.
-				-- Dim text is hard to read there, so use the normal colour.
-				if cur and c.l.flat and (sp.s == "dir" or sp.s == "dim") then
+				-- Dim text is hard to read on the highlight of the current
+				-- row, so use the normal colour there.
+				if cur and (sp.s == "dir" or sp.s == "dim") then
 					sp = { t = sp.t, s = "", fg = sp.fg, b = sp.b }
 				end
-				parts[#parts + 1] = span_styled(c, sp, sel)
+				parts[#parts + 1] = paint.span(c.theme, sp, sel)
 				used = used + width(sp.t)
 			end
 		end
@@ -593,68 +394,31 @@ local function draw_list(frame, c, b)
 	end
 end
 
-local function draw_preview(frame, c, b, vars)
-	local pv = c.pv
-	local header = b.header_y and layout.title(b.header, vars)
-	if header then
-		-- layout.title adds a space at each end, which a header does not need.
-		frame:print(b.x, b.header_y, style(c.theme, "header")(trunc(header:sub(2, -2), b.w)))
-	end
-	if not pv or not pv.lines then
-		if c.matched == 0 then return end
-		frame:print(b.x + 1, b.y, style(c.theme, "dim")("…"))
-		return
-	end
-	local numbers = pv.kind == "file"
-	local nw = 0
-	if numbers then nw = #tostring((pv.first or 1) + #pv.lines) + 1 end
-	for i, line in ipairs(pv.lines) do
-		if i > b.h then break end
-		local n = (pv.first or 1) + i - 1
-		local focus = pv.focus and pv.focus == n
-		local sel = focus and "cursorline" or nil
-		local parts = {}
-		if numbers then
-			local s = tostring(n)
-			parts[1] = style(c.theme, "linenr", nil, nil, sel)(string.rep(" ", nw - 1 - #s) .. s .. " ")
-		end
-		-- The server cuts each line to the width of the box, but the line
-		-- numbers use nw cells of it.
-		local used = nw
-		for _, sp in ipairs(line) do
-			local room = b.w - used
-			if room <= 0 then break end
-			if width(sp.t) > room then sp = { t = trunc(sp.t, room), s = sp.s, fg = sp.fg, b = sp.b } end
-			parts[#parts + 1] = span_styled(c, sp, sel)
-			used = used + width(sp.t)
-		end
-		if focus and used < b.w then parts[#parts + 1] = style(c.theme, "", nil, nil, sel)(string.rep(" ", b.w - used)) end
-		if #parts > 0 then frame:print(b.x, b.y + i - 1, unpack(parts)) end
-	end
-end
-
--- place_boxes computes the position of each window in a block of w by h cells.
--- It returns true if the positions changed.
+-- place_boxes sets the position of the input, the list and the status line in a
+-- block of w by h cells. It returns true if the size has changed.
+--
+-- The status line is always in the last row. There is a blank row between the
+-- parts.
 local function place_boxes(c, w, h)
-	local key = w .. "x" .. h .. "|" .. tostring(c.hide_preview)
+	if c.w == w and c.h == h then return false end
 	c.w, c.h = w, h
-	if key == c.boxes_key then return false end
-	c.boxes = layout.compute(c.l, w, h, { hidden = { preview = c.hide_preview } })
-	c.boxes_key = key
-	dlog("boxes", #c.boxes, w, h, rex.json.encode(c.l):sub(1, 400))
+	local bottom = c.l.input == "bottom"
+	c.boxes = {
+		input = { x = 2, y = bottom and h - 2 or 1, w = w - 2 },
+		list = { x = 1, y = bottom and 1 or 3, w = w, h = h - 4 },
+		status = { x = 2, y = h, w = w - 2 },
+	}
 	return true
 end
 
 local function draw(self, frame)
-
 	local c = C(self)
 	if c.failed then
-		frame:print(1, 1, style(c.theme or theme_default, "deleted")("rexide: " .. c.failed))
-		frame:print(1, 2, style(c.theme or theme_default, "dim")("esc closes · rexide doctor explains the setup"))
+		frame:print(1, 1, style(c.theme, "deleted")("rexide: " .. c.failed))
+		frame:print(1, 2, style(c.theme, "dim")("esc closes · rexide doctor explains the setup"))
 		return
 	end
-	local w, h = frame.width, frame.height
-	local resized = place_boxes(c, w, h)
+	local resized = place_boxes(c, frame.width, frame.height)
 	scroll(c)
 	-- draw may not call the server, so request the rows after it returns.
 	if (resized or needs_rows(c)) and not c.requery then
@@ -666,26 +430,12 @@ local function draw(self, frame)
 			self:redraw()
 		end)
 	end
-	local vars = {
-		title = c.title, live = c.st and c.st.live and c.st.can_live, flags = flags_text(c),
-		preview = c.pv and c.pv.title or nil, layout = c.layout_name,
-	}
-	for _, b in ipairs(c.boxes) do
-		background = b.background
-		draw_border(frame, c, b, vars)
-		if b.win == "input" then
-			draw_input(frame, c, b)
-		elseif b.win == "list" then
-			if c.help then draw_help(frame, c, b) else draw_list(frame, c, b) end
-		elseif b.win == "preview" then
-			draw_preview(frame, c, b, vars)
-		elseif b.win == "status" then
-			draw_status(frame, c, b, vars)
-		end
-	end
-	background = nil
+	local b = c.boxes
+	draw_input(frame, c, b.input)
+	if c.help then draw_help(frame, c, b.list) else draw_list(frame, c, b.list) end
+	draw_status(frame, c, b.status)
 	if c.t_key then
-		dlog(("lat draw key_to_draw_ms=%.2f"):format((now() - c.t_key) * 1000))
+		debug_log(("lat draw key_to_draw_ms=%.2f"):format((now() - c.t_key) * 1000))
 		c.t_key = nil
 	end
 	want_preview(self)
@@ -696,7 +446,7 @@ end
 -- selected. It returns nil and an error if the server fails.
 local function chosen_items(c, action)
 	if not c.local_items then
-		local res, err = call(c, "picker.chosen", { id = c.id, pos = c.cursor, all = action == "qflist" })
+		local res, err = call("picker.chosen", { id = c.id, pos = c.cursor, all = action == "qflist" })
 		if not res then return nil, tostring(err) end
 		return res.items or {}, res.root
 	end
@@ -723,14 +473,14 @@ end
 -- The fields of the state that describe the list. The chooser replaces them
 -- while it is open.
 local list_state = {
-	"cursor", "top", "pv_top", "rows", "rows_off", "matched", "total", "loading", "partial", "note", "st", "title",
-	"local_items", "local_texts", "local_sel", "local_res", "hide_preview",
+	"cursor", "top", "rows", "rows_off", "matched", "total", "loading", "partial", "note", "st", "title",
+	"local_items", "local_texts", "local_sel", "local_res",
 }
 
 -- The actions that work in the chooser. It ignores the others.
 local chooser_actions = {
 	confirm = true, open = true, open_split = true, open_vsplit = true, open_tab = true, cancel = true, help = true,
-	list_down = true, list_up = true, list_scroll_down = true, list_scroll_up = true, list_top = true, list_bottom = true,
+	list_down = true, list_up = true, list_scroll_down = true, list_scroll_up = true, list_first = true, list_last = true,
 }
 
 -- open_chooser lists the running editors in place of the items. Enter sends the
@@ -754,12 +504,9 @@ local function open_chooser(self, action, items, root)
 		c.local_items[i] = { text = e.name .. "  " .. tilde(e.cwd), detail = tilde(file), editor = e }
 		c.local_texts[i] = c.local_items[i].text
 	end
-	c.title, c.st, c.note, c.hide_preview = "Open in", nil, nil, true
-	c.cursor, c.top, c.pv_top = 0, 0, 0
+	c.title, c.st, c.note = "Open in", nil, nil
+	c.cursor, c.top = 0, 0
 	c.field.text = ""
-	-- The list is wider without the preview. Rows are cut to its width, so
-	-- place it first.
-	place_boxes(c, c.w, c.h)
 	local_query(c)
 end
 
@@ -769,8 +516,127 @@ local function close_chooser(self)
 	local back = c.back
 	for _, k in ipairs(list_state) do c[k] = back[k] end
 	c.field.text, c.back = back.query, nil
-	place_boxes(c, c.w, c.h)
 	query(self)
+end
+
+-- find_layers returns the ID of the layer that each block of the session is in,
+-- by block ID. It leaves out the blocks that aren't in a window.
+local function find_layers(c)
+	local out = {}
+	local view = rex.call("session.view", { session_id = c.o.session_id })
+	for _, w in ipairs(view and view.windows or {}) do
+		for _, l in ipairs(w.layers or {}) do
+			for _, b in ipairs(l.blocks or {}) do out[b.block_id] = l.layer_id end
+		end
+	end
+	return out
+end
+
+-- resize_layer gives the picker's layer the size from its layout, or that of
+-- the window if the picker is maximized.
+local function resize_layer(self)
+	local c = C(self)
+	rex.call("session.resize_layer", { session_id = c.o.session_id, layer_id = find_layers(c)[self.id],
+		bounds = c.maximized and { 0, 0, 1, 1 } or c.o.bounds })
+end
+
+-- close_picker closes the picker and its preview. It closes their layer, so
+-- that both go at once. If they closed one after the other, the second one
+-- would fill the layer for a moment.
+local function close_picker(self)
+	local c = C(self)
+	local layer = c.pane and find_layers(c)[self.id]
+	if not layer or not rex.call("session.close_layer", { session_id = c.o.session_id, layer_id = layer }) then self:close() end
+end
+
+-- close_preview closes the preview, and leaves the picker open.
+local function close_preview(c)
+	local pane = c.pane
+	c.pane = nil
+	preview.detach(c.o.pair)
+	pane:close()
+end
+
+local key
+
+-- attach_preview connects the picker to its preview, or to the one that opens
+-- next. pane is only needed to connect a preview again after detach.
+local function attach_preview(self, pane)
+	local c = C(self)
+	preview.attach(c.o.pair, {
+		on_attach = function(p)
+			c.pane = p
+			update_preview(c)
+		end,
+		-- If the user closes the preview, the picker stays open. The action
+		-- toggle_preview can then open the preview again.
+		on_close = function()
+			c.pane = nil
+			if not c.closed then self:redraw() end
+		end,
+		-- Move the focus to the picker, and act on the key there. Esc only moves
+		-- the focus. The keys that scroll the preview from the picker keep the
+		-- focus where it is.
+		on_key = function(ev)
+			if ev.key ~= "esc" then key(self, ev) end
+			local name = c.keys[ev.key] or ""
+			if c.closed or name:match("^preview_scroll") then return end
+			rex.call("session.focus_block", { session_id = c.o.session_id, block_id = self.id })
+		end,
+	}, pane)
+end
+
+-- open_preview opens the preview next to the picker.
+local function open_preview(self)
+	local c = C(self)
+	attach_preview(self)
+	local split = layout.split(c.l)
+	local res, err = rex.call("session.new_split", {
+		session_id = c.o.session_id, anchor_id = self.id, focus = false,
+		direction = split.direction, side = split.side, ratio = split.ratio, layout = layout.preview_block(c.o.pair),
+	})
+	if not res then c.notice = tostring(err) return end
+	-- Let the app that shows the session set the size of the block.
+	rex.call("session.disown_block", { session_id = c.o.session_id, block_ids = res.block_ids })
+end
+
+-- check_panes handles a pane that the user has closed in the Rex app, or
+-- brought back with undo. If the picker is gone, its preview closes too. If the
+-- preview is gone, the picker stays open.
+--
+-- When the user closes a pane, Rex only removes its block from the window. The
+-- block keeps running, and Rex doesn't call its close function until it is too
+-- late to undo. Until then, looking for the block in the window is the only way
+-- to tell.
+function check_panes(self)
+	local c = C(self)
+	local layers = find_layers(c)
+	if c.closed then return end
+	if not layers[self.id] then
+		-- If the picker has never been in the window, it is still opening.
+		if c.placed and c.pane then
+			c.reopen = true
+			close_preview(c)
+		end
+		return
+	end
+	c.placed = true
+	if c.reopen then
+		c.reopen = false
+		open_preview(self)
+	elseif c.pane then
+		if layers[c.pane.id] then
+			c.pane_placed = c.pane
+		elseif c.pane_placed == c.pane then
+			c.lost, c.pane = c.pane, nil
+			preview.detach(c.o.pair)
+			self:redraw()
+		end
+	elseif c.lost and layers[c.lost.id] then
+		attach_preview(self, c.lost)
+		c.lost = nil
+		self:redraw()
+	end
 end
 
 -- deliver passes items to the config, and closes the picker unless the config
@@ -793,7 +659,7 @@ local function deliver(self, action, items, root, target)
 	end
 	c.closed = true
 	if c.id then
-		call(c, "picker.close", { id = c.id, query = c.field.text, cursor = c.cursor,
+		call("picker.close", { id = c.id, query = c.field.text, cursor = c.cursor,
 			result = { items = items, action = action, root = root } })
 	end
 	local h = history[c.o.source or ""] or {}
@@ -803,10 +669,10 @@ local function deliver(self, action, items, root, target)
 	if result.notice then
 		c.notice = result.notice
 		self:redraw()
-		self:after(0.8, function() self:close() end)
+		self:after(0.8, function() close_picker(self) end)
 		return
 	end
-	self:close()
+	close_picker(self)
 end
 
 -- finish runs an action on the chosen items. In the chooser, it sends the items
@@ -848,45 +714,42 @@ local function cancel(self)
 	local c = C(self)
 	if c.back then return close_chooser(self) end
 	c.closed = true
-	if c.id then call(c, "picker.close", { id = c.id, query = c.field.text, cursor = c.cursor }) end
+	if c.id then call("picker.close", { id = c.id, query = c.field.text, cursor = c.cursor }) end
 	local h = history[c.o.source or ""] or {}
 	if c.field.text ~= "" and h[#h] ~= c.field.text then h[#h + 1] = c.field.text end
 	history[c.o.source or ""] = h
 	pcall(self.emit, self, "cancelled", { reason = "cancel" })
-	self:close()
+	close_picker(self)
 end
 
+-- move moves the cursor by d items, and wraps around at the ends of the list.
 local function move(self, d)
 	local c = C(self)
 	if c.matched == 0 then return end
 	c.cursor = (c.cursor + d) % c.matched
-	c.pv_top = 0
+end
+
+-- from_screen converts a distance down the screen to a distance in the list.
+-- The two differ if the input is at the bottom, because the list then goes
+-- upward.
+local function from_screen(self, d)
+	return C(self).l.input == "bottom" and -d or d
+end
+
+-- page moves the cursor by d pages, and stops at the ends of the list.
+local function page(self, d)
+	local c = C(self)
+	c.cursor = math.max(0, math.min(c.cursor + d * list_rows(c), c.matched - 1))
 end
 
 local function set_query(self, q)
 	local c = C(self)
 	c.field.text = q
-	c.cursor, c.top, c.pv_top = 0, 0, 0
+	c.cursor, c.top = 0, 0
 	query(self, KEY_WAIT)
 end
 
--- layer_of returns the ID of the layer that holds this block, if it is
--- floating.
-local function layer_of(self)
-	local c = C(self)
-	if c.layer_id then return c.layer_id end
-	local view = rex.call("session.view", { session_id = c.o.session_id })
-	for _, w in ipairs(view and view.windows or {}) do
-		for _, l in ipairs(w.layers or {}) do
-			for _, b in ipairs(l.blocks or {}) do
-				if b.block_id == self.id then c.layer_id = l.layer_id end
-			end
-		end
-	end
-	return c.layer_id
-end
-
--- notify shows a short message in the corner of the input.
+-- notify shows a message in the status line for a moment.
 local function notify(self, text)
 	local c = C(self)
 	c.notice = text
@@ -912,58 +775,40 @@ local function cycle_target(self)
 	else c.target = nil end
 end
 
--- cycle_layout switches to the next preset in the config's layouts. A float
--- changes to another float in place. If either layout is a split, the picker
--- opens again with the same query.
-local function cycle_layout(self)
+-- cycle_preview moves the preview to the next side of the picker. If the
+-- preview is hidden, it opens there.
+local function cycle_preview(self)
 	local c = C(self)
-	local names = c.o.layouts or {}
-	if #names == 0 then return end
-	local i = 0
-	for k, n in ipairs(names) do if n == c.layout_name then i = k end end
-	local name = names[i % #names + 1]
-	local args = {
-		layout = name, source = c.o.source, session_id = c.o.session_id,
-		block = c.o.origin and c.o.origin.block, client = c.o.origin and c.o.origin.client, split = c.o.split or not c.o.bounds,
-	}
-	local res = rex.invoke("rexide_picker_relayout", args)
-	if not res then notify(self, "can't switch layout") return end
-	if res.reopen then
-		-- Opening the picker again would end a "rexide pick" that is waiting
-		-- for it.
-		if c.o.token then notify(self, name .. " opens a split: not from rexide pick") return end
-		c.closed = true
-		if c.id then call(c, "picker.close", { id = c.id, query = c.field.text, cursor = c.cursor }) end
-		args.open, args.print = true, c.o.print
-		rex.invoke("rexide_picker_relayout", args)
-		self:close()
-		return
+	c.l.side = layout.next_side[c.l.side]
+	c.o.bounds = layout.bounds(c.l, c.o.cols, c.o.rows)
+	notify(self, "preview: " .. c.l.side)
+	if c.pane then
+		local split = layout.split(c.l)
+		local ok, err = rex.call("session.move_block", {
+			session_id = c.o.session_id, block_id = c.pane.id, anchor_block_id = self.id,
+			direction = split.direction, side = split.side, ratio = split.ratio,
+		})
+		if not ok then c.notice = tostring(err) return end
+	else
+		open_preview(self)
 	end
-	if not layer_of(self) then notify(self, "can't switch layout") return end
-	c.l, c.layout_name, c.o.bounds, c.maximized = res.layout, res.layout_name, res.bounds, false
-	c.hide_preview = nil
-	for _, w in ipairs(c.l.hidden or {}) do if w == "preview" then c.hide_preview = true end end
-	c.boxes_key = nil
-	rex.call("session.resize_layer", { session_id = c.o.session_id, layer_id = c.layer_id, bounds = res.bounds })
-	notify(self, "layout: " .. name)
+	-- The default size depends on the side.
+	resize_layer(self)
 end
 
 local function toggle(self, name)
 	local c = C(self)
 	if name == "preview" then
-		c.hide_preview = not c.hide_preview
-		c.boxes_key = nil
+		if c.pane then close_preview(c) else open_preview(self) end
 		return
 	end
 	if name == "maximize" then
-		if not c.o.bounds or not layer_of(self) then return end
 		c.maximized = not c.maximized
-		local b = c.maximized and { 0, 0, 1, 1 } or c.o.bounds
-		rex.call("session.resize_layer", { session_id = c.o.session_id, layer_id = c.layer_id, bounds = b })
+		resize_layer(self)
 		return
 	end
 	if c.local_items then return end
-	local st, err = call(c, "picker.toggle", { id = c.id, name = name })
+	local st, err = call("picker.toggle", { id = c.id, name = name })
 	if not st then
 		c.notice = tostring(err):gsub("^bad_params: ", "")
 		self:after(1.5, function() c.notice = nil self:redraw() end)
@@ -995,7 +840,7 @@ local function select_at(self, how)
 		local_query(c)
 		return
 	end
-	local st = call(c, "picker.select", { id = c.id, how = how, pos = c.cursor })
+	local st = call("picker.select", { id = c.id, how = how, pos = c.cursor })
 	if st then c.st = st end
 	query(self)
 end
@@ -1003,34 +848,19 @@ end
 local actions = {
 	confirm = function(self) finish(self, "confirm") end,
 	cancel = cancel,
-	list_down = function(self) move(self, 1) end,
-	list_up = function(self) move(self, -1) end,
-	list_scroll_down = function(self)
-		local c = C(self)
-		c.cursor = math.min(c.cursor + list_rows(c), math.max(0, c.matched - 1))
-		c.pv_top = 0
-	end,
-	list_scroll_up = function(self)
-		local c = C(self)
-		c.cursor = math.max(c.cursor - list_rows(c), 0)
-		c.pv_top = 0
-	end,
-	list_top = function(self) C(self).cursor = 0 end,
-	list_bottom = function(self) local c = C(self) c.cursor = math.max(0, c.matched - 1) end,
+	list_down = function(self) move(self, from_screen(self, 1)) end,
+	list_up = function(self) move(self, from_screen(self, -1)) end,
+	list_scroll_down = function(self) page(self, from_screen(self, 1)) end,
+	list_scroll_up = function(self) page(self, from_screen(self, -1)) end,
+	list_first = function(self) C(self).cursor = 0 end,
+	list_last = function(self) local c = C(self) c.cursor = math.max(0, c.matched - 1) end,
 	preview_scroll_down = function(self)
 		local c = C(self)
-		local b = layout.find(c.boxes or {}, "preview")
-		local pv = c.pv
-		if not b or not pv then return end
-		local top = (c.pv_top > 0 and c.pv_top or pv.first or 1) + math.max(1, math.floor(b.h / 2))
-		c.pv_top = math.min(top, math.max(1, (pv.total or 0) - b.h + 1))
+		if c.pane then preview.scroll(c.pane, "pages", 0.5) end
 	end,
 	preview_scroll_up = function(self)
 		local c = C(self)
-		local b = layout.find(c.boxes or {}, "preview")
-		local pv = c.pv
-		if not b or not pv then return end
-		c.pv_top = math.max(1, (c.pv_top > 0 and c.pv_top or pv.first or 1) - math.max(1, math.floor(b.h / 2)))
+		if c.pane then preview.scroll(c.pane, "pages", -0.5) end
 	end,
 	select_and_next = function(self) select_at(self, "toggle") move(self, 1) end,
 	select_and_prev = function(self) select_at(self, "toggle") move(self, -1) end,
@@ -1042,7 +872,7 @@ local actions = {
 	toggle_regex = function(self) toggle(self, "regex") end,
 	toggle_preview = function(self) toggle(self, "preview") end,
 	toggle_maximize = function(self) toggle(self, "maximize") end,
-	cycle_layout = cycle_layout,
+	cycle_preview = cycle_preview,
 	cycle_target = cycle_target,
 	history_back = function(self)
 		local c = C(self)
@@ -1062,7 +892,7 @@ local actions = {
 	help = function(self) local c = C(self) c.help = not c.help end,
 }
 
-local function key(self, ev)
+function key(self, ev)
 	local c = C(self)
 	if c.failed then
 		if ev.key == "esc" or ev.key == "ctrl+c" or ev.key == "enter" then self:close() end
@@ -1102,7 +932,7 @@ local function key(self, ev)
 	local before = c.field.text
 	c.field:key(ev)
 	if c.field.text ~= before then
-		c.cursor, c.top, c.pv_top, c.hist = 0, 0, 0, nil
+		c.cursor, c.top, c.hist = 0, 0, nil
 		query(self, KEY_WAIT)
 	end
 	settle(self)
@@ -1111,39 +941,36 @@ end
 
 local function create(self, opts)
 	local c = C(self)
-	check_debug()
+	server.check_debug()
 	local raw = (opts and opts.config) or (self.options and self.options.config) or ""
 	local o = decode(raw) or {}
-	o.bin = o.bin or "rexide"
 	c.o = o
-	c.theme = setmetatable(o.theme or {}, { __index = theme_default })
-	for k, v in pairs(theme_default) do
-		if c.theme[k] == nil then c.theme[k] = v end
-	end
-	c.l = o.layout or layout.resolve(nil, { cols = 120 })
-	c.layout_name = o.layout_name
+	c.theme = paint.themed()
+	c.l = o.layout
 	c.keys = o.keys or keymod.build({})
 	c.title = o.title or "Pick"
 	c.prompt = o.prompt
 	c.field = rex.tui.field()
-	c.cursor, c.top, c.pv_top = 0, 0, 0
+	c.cursor, c.top = 0, 0
 	c.rows, c.rows_off = {}, 0
 	c.matched, c.total = 0, 0
-	for _, w in ipairs(c.l.hidden or {}) do
-		if w == "preview" then c.hide_preview = true end
-	end
+	-- preview.set_label uses these fields.
+	c.session, c.label_checked, c.pair = o.session_id, true, o.pair
+	pickers[self.id] = self
+	attach_preview(self)
+	-- The picker may miss the event for its own layer, so check once without it.
+	self:after(0.2, function() check_panes(self) end)
 	local spec = o.spec or {}
 	-- Filter a short list of items here if there is nothing to preview.
 	if spec.source == "items" and spec.items and #spec.items <= (o.local_max or 300) and not o.token and not o.resume then
 		c.local_items, c.local_texts, c.local_sel = spec.items, {}, {}
 		for i, it in ipairs(spec.items) do c.local_texts[i] = it.text or it.label or "" end
-		c.hide_preview = c.hide_preview or not spec.preview
 		if o.query then c.field.text = o.query end
 		local_query(c)
 		return
 	end
 	local t0 = now()
-	local res, err = call(c, "picker.open", { spec = spec, origin = o.origin, resume = o.resume, token = o.token })
+	local res, err = call("picker.open", { spec = spec, origin = o.origin, resume = o.resume, token = o.token })
 	if not res then
 		c.failed = tostring(err)
 		log("open failed:", c.failed)
@@ -1154,6 +981,7 @@ local function create(self, opts)
 	-- Use the title from the server, which may come from "rexide pick
 	-- --title".
 	if res.title and res.title ~= "" then c.title = res.title end
+	if c.title ~= o.title then preview.set_label(self, c.title) end
 	local q = res.query
 	if (q == nil or q == "") and o.query then q = o.query end
 	if q and q ~= "" then c.field.text = q end
@@ -1169,8 +997,9 @@ local function create(self, opts)
 		end
 		if takes then c.o.hint = "⏎ open → " .. tostring(r.name or r.kind) end
 	end
-	dlog(("lat open roundtrip_ms=%.2f"):format((now() - t0) * 1000))
+	debug_log(("lat open roundtrip_ms=%.2f"):format((now() - t0) * 1000))
 	query(self, KEY_WAIT)
+	update_preview(c)
 end
 
 rex.block_type({
@@ -1197,7 +1026,10 @@ rex.block_type({
 		local c = C(self)
 		if not c.closed and c.id then
 			c.closed = true
-			call(c, "picker.close", { id = c.id, query = c.field.text, cursor = c.cursor })
+			call("picker.close", { id = c.id, query = c.field.text, cursor = c.cursor })
 		end
+		c.closed = true
+		pickers[self.id] = nil
+		if c.pane then close_preview(c) end
 	end,
 })

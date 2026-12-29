@@ -68,3 +68,20 @@ test("setup: the editor is setup's, then the shell's $VISUAL or $EDITOR, then no
 	_G.rex = nil
 	package.loaded["rexide.picker"] = nil
 end)
+
+test("setup: a source's layout goes on top of the one from setup", function()
+	local _, pick = fakeRex()
+	pick.setup({ start = false, bind = false, layout = { input = "bottom", preview = "left", width = 0.9 }, sources = {
+		notes = { extends = "files", layout = { width = 0.5 } },
+		buffers = { layout = { preview = "top" } },
+	} })
+	local cases = {
+		files = { input = "bottom", side = "left", shown = true, width = 0.9 },
+		notes = { input = "bottom", side = "left", shown = true, width = 0.5 },
+		buffers = { input = "bottom", side = "top", shown = true, width = 0.5, height = 0.4 },
+		select = { input = "bottom", side = "left", shown = false, width = 0.5, height = 0.4 },
+	}
+	for name, want in pairs(cases) do eq(want, pick.resolve(name).layout, name) end
+	_G.rex = nil
+	package.loaded["rexide.picker"] = nil
+end)

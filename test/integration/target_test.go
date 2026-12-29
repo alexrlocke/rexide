@@ -296,13 +296,13 @@ func TestRunningEditor(t *testing.T) {
 		e.waitFor(t, picker, "Neovim  "+docs+"  My Notes.md")
 		// esc goes back to the files, with the query.
 		e.r(t, "send-key", "-b", picker, "escape")
-		e.waitFor(t, picker, "> atxt")
-		e.waitFor(t, picker, "▌  a.txt")
+		e.waitFor(t, picker, "❯ atxt")
+		e.waitCurrentRow(t, picker, "a.txt")
 		// ctrl+v keeps its meaning through the list.
 		e.r(t, "send-key", "-b", picker, "ctrl+v")
 		e.waitFor(t, picker, "My Notes.md")
 		e.typeRaw(t, picker, "docs")
-		e.waitFor(t, picker, "▌  Neovim  "+docs)
+		e.waitCurrentRow(t, picker, "Neovim  "+docs)
 		e.r(t, "send-key", "-b", picker, "enter")
 		e.gone(t, session, picker)
 		waitFile(t, secondSock, "a.txt")

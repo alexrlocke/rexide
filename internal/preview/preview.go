@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,9 +24,9 @@ import (
 	"github.com/mattn/go-runewidth"
 )
 
-// Preview is the content of the preview window.
+// Preview is the content of a preview.
 type Preview struct {
-	// Title is the text for the {preview} token in the window's title.
+	// Title names the content. For a file, it is the path.
 	Title string `json:"title"`
 	// Kind is "file", "text", "dir", "binary" or "missing". The server also
 	// uses "none" when there is no item to preview.
@@ -428,6 +427,3 @@ func size(n int64) string {
 	}
 	return fmt.Sprintf("%d bytes", n)
 }
-
-// Base returns the last element of p, for use in a title.
-func Base(p string) string { return filepath.Base(p) }

@@ -6,7 +6,7 @@ Everything goes in Rex's `init.lua`, in `setup`:
 local pick = require("rexide.picker")
 pick.setup({
   bin = "/path/to/rexide",
-  layout = { preset = "ivy" },     -- or a function({ cols, rows }) returning one
+  layout = { input = "bottom", preview = "right" },
   matcher = { frecency = true, filename_bonus = true, smartcase = true },
   formatters = { file = { filename_first = true, truncate = "left" } },
   hidden = false, ignored = false, follow = false,
@@ -45,16 +45,15 @@ to the default keys. Set a key to `false` to remove it:
 
 ```lua
 keys = {
-  ["ctrl+l"] = "cycle_layout",
   ["ctrl+e"] = "toggle_follow",
   ["ctrl+z"] = "toggle_maximize",
   ["ctrl+t"] = false,
 },
 ```
 
-The first three actions in this example have no key by default. They switch the
-layout, follow symbolic links and make the picker fill the window. To see all the
-current keys, press `?` in a picker while the query is empty.
+The first two actions in this example have no key by default. They follow
+symbolic links and make the picker fill the window. To see all the current keys,
+press `?` in a picker while the query is empty.
 
 ### Use the keys from another machine
 
@@ -74,153 +73,94 @@ end)
 
 A shortcut that you set in the Rex app takes priority over these keys.
 
-## Layouts
+## Layout
 
-A layout sets where the picker opens and how its windows are arranged. Set
-`layout` to the name of a preset, or to a table that changes one:
+The picker has an input, a list and a preview. The preview is a pane of its own,
+next to the picker. Use `layout` to choose where they go:
 
 ```lua
 layout = {
-  preset = "default",
-  layout = { width = 0.9, height = 0.9 },
+  input = "bottom",
+  preview = "left",
 },
 ```
 
-If you don't set a layout, rexide uses `default` when the window is at least 120
-columns wide, and `vertical` when it is narrower.
+| Option | Values | Default |
+| --- | --- | --- |
+| `input` | `"top"` or `"bottom"` | `"top"` |
+| `preview` | `"right"`, `"bottom"`, `"left"`, `"top"`, `true` or `false` | `"right"`, or `"bottom"` in a window with fewer than 100 columns |
+| `width` | A [size](#size) | Depends on `preview` |
+| `height` | A [size](#size) | Depends on `preview` |
+| `preview_size` | A fraction, such as `0.4` | Depends on `preview` |
 
-### Presets
+### Input
 
-| Preset | Description |
+With `input = "top"`, the best match is at the top of the list, just below the
+input. The next matches go down from there.
+
+With `input = "bottom"`, the best match is at the bottom of the list, just above
+the input. The next matches go up from there.
+
+The Up and Down keys always move in the direction that they point. Tab selects the
+current item and goes to the next match.
+
+### Preview
+
+Set `preview` to the side of the picker that the preview should be on. Set it to
+`false` to open the picker without the preview.
+
+These keys change the preview while the picker is open:
+
+| Key | What it does |
 | --- | --- |
-| `default` | The list and the preview, side by side |
-| `vertical` | The list above the preview |
-| `rex` | The list and the preview on two shaded cards, to match the Rex app |
-| `telescope` | The list and the preview side by side, with the input at the bottom |
-| `vscode` | A list at the top of the window, with the preview hidden |
-| `select` | A small list in the middle of the window, with the preview hidden |
-| `dropdown` | The preview above the list, near the top of the window |
-| `ivy`, `bottom` | The full width of the window, at the bottom |
-| `top` | The full width of the window, at the top |
-| `ivy_split` | Like `ivy`, in a split below the current block |
-| `sidebar`, `left` | A narrow split on the left |
-| `right` | A narrow split on the right |
+| Ctrl+O | Shows or hides the preview |
+| Ctrl+L | Moves the preview to the next side: right, bottom, left, then top |
+| Ctrl+F, Ctrl+B | Scrolls the preview down or up |
 
-The presets that open as a split take space beside the current block. The others
-float over the window.
+When the preview has the focus, you can also scroll it with the arrow keys, Page
+Up, Page Down, Home and End. Press Esc to go back to the picker, or just start
+typing.
 
-### Switch layouts
+If you close the preview's pane, the picker stays open. If you close the picker,
+the preview closes too.
 
-The `cycle_layout` action moves to the next preset in `layouts`. It has no key
-by default, so [add one](#keys-inside-the-picker) to use it.
+You can also use the preview without the picker. See
+[The preview block](preview.md).
+
+### Size
+
+`width` and `height` set the size of the picker and the preview together. A number
+up to 1 is a fraction of the window, so `0.5` is half and `1` is all of it. A
+larger number is a number of cells.
+
+`preview_size` is the fraction of that space that the preview takes.
+
+The default sizes depend on where the preview is:
+
+| Preview | `width` | `height` | `preview_size` |
+| --- | --- | --- | --- |
+| On the left or right | 0.7 | 0.7 | 0.5 |
+| At the top or bottom | 0.5 | 0.8 | 0.4 |
+
+In a small window, rexide makes the picker larger than these fractions so that you
+can still read it.
+
+### Layout of a source
+
+A [source](#sources) can have its own `layout`. It only needs the options that
+differ from the ones in `setup`.
+
+Lists that are usually short, which are `buffers` and `pick.select`, open small and
+without a preview. This example opens `buffers` with a preview, and makes it
+larger:
 
 ```lua
-layouts = { "default", "ivy", "rex" },
-```
-
-By default, `layouts` is `default`, `vertical`, `ivy`, `telescope`, `dropdown`,
-`vscode`, `sidebar` and `rex`.
-
-A floating picker changes in place. To change to or from a split, the picker
-closes and opens again with the same query. A picker that was opened by
-`rexide pick` can't do this, so it only changes between floating layouts.
-
-### Create a preset
-
-Add your own presets to `presets`. A layout is a tree of boxes. Each box arranges
-its children in a row (`horizontal`) or a column (`vertical`). A child is another
-box or one of these windows:
-
-| Window | Shows |
-| --- | --- |
-| `input` | The query |
-| `list` | The items |
-| `preview` | A preview of the current item |
-| `status` | What Enter does, some useful keys and the number of matches |
-
-The `status` window is optional. Without it, the input also shows what Enter does
-and the number of matches.
-
-This preset puts two cards side by side, with a status line below the list:
-
-```lua
-presets = {
-  cards = {
-    flat = true,
-    prompt = "❯ ",
-    layout = {
-      box = "horizontal", width = 0.8, height = 0.8, gap = 2,
-      { box = "vertical", border = "pad", fill = "card",
-        { win = "input", height = 2 },
-        { win = "list" },
-        { win = "status", height = 1 },
-      },
-      { win = "preview", width = 0.5, border = "pad", fill = "card", header = "{preview}" },
-    },
-  },
+sources = {
+  buffers = { layout = { preview = true, height = 0.7 } },
 },
-layout = "cards",
 ```
 
-These options go on the preset itself, next to `layout`:
-
-| Option | Description |
-| --- | --- |
-| `preset` | The name of a preset to start from |
-| `hidden` | A list of windows to hide at first, such as `{ "preview" }` |
-| `reverse` | Set to `true` to list the items from the bottom up |
-| `fullscreen` | Set to `true` to fill the whole window |
-| `flat` | Set to `true` for a simpler look. The current row has a highlight but no marker, and the empty input shows the title. |
-| `prompt` | The text before the input. The `prompt` option of `setup` or of a source overrides it. |
-
-These options go on a box or a window:
-
-| Option | Description |
-| --- | --- |
-| `width`, `height` | The size. A number below 1 is a fraction of the available space, and 1 or more is a number of cells. Use 0, or leave it out, to fill the space. |
-| `border` | The [border](#borders) |
-| `title`, `footer` | Text on the top or bottom border |
-| `title_pos`, `footer_pos` | Where that text goes: `left`, `center` or `right` |
-| `fill` | The name of a [style](#colours) whose background fills the box, such as `card` |
-| `gap` | The number of blank cells between the children of a box |
-| `header` | A heading inside the `preview` window, above its text |
-
-These options go only on the outermost box:
-
-| Option | Description |
-| --- | --- |
-| `min_width`, `max_width`, `min_height`, `max_height` | Limits on the size, in cells |
-| `row`, `col` | The position of a floating picker. The picker is centred by default. A number below 1 is a fraction of the window, and -1 is the bottom or right edge. |
-| `position` | Opens the picker as a split: `left`, `right`, `top` or `bottom` |
-
-A `title`, `footer` or `header` can contain these tokens:
-
-| Token | Replaced by |
-| --- | --- |
-| `{title}` | The title of the picker |
-| `{live}` | `live`, when a live search is on |
-| `{flags}` | The options that are on, such as `hidden`, and the number of selected items |
-| `{layout}` | The name of the preset |
-| `{preview}` | The title of the preview |
-| `{preview:Text}` | The title of the preview, or `Text` if there is none |
-
-rexide also accepts the snacks.nvim options `backdrop` and `auto_hide`, but they
-have no effect.
-
-### Borders
-
-| Border | Draws |
-| --- | --- |
-| `true` or `rounded` | A line with rounded corners |
-| `single`, `double`, `bold` | A line in that style |
-| `top`, `bottom`, `left`, `right` | A line on one side |
-| `top_bottom` | A line at the top and the bottom |
-| `solid` | A frame in the background colour of the `solid` style |
-| `shadow` | A shadow on the right and at the bottom |
-| `pad` | Blank space on all sides |
-| `hpad` | Blank space on the left and right |
-| `vpad` | Blank space at the top and bottom |
-| `none` | Nothing (the default) |
+`preview = true` shows the preview without changing the side that it is on.
 
 ## Colours
 
@@ -231,7 +171,6 @@ By default, the picker and its previews use the colours of your Rex theme. Use
 theme = {
   match = { fg = 5, bold = true },
   selected = { bg = { light = 254, dark = 238 } },
-  card = { bg = "#21222c" },
 },
 ```
 
@@ -259,18 +198,10 @@ These are the styles:
 | `added`, `modified`, `deleted`, `untracked` | Git status |
 | `dim` | Less important text |
 | `selected` | The current row |
-| `cursor` | The marker beside the current row |
 | `marked` | The marker beside selected items |
 | `prompt`, `counter`, `hint`, `notice` | The prompt, the number of matches, what Enter does and short messages |
-| `border`, `title`, `footer` | Borders and the text on them |
-| `solid`, `shadow` | The `solid` and `shadow` borders |
-| `card` | The background of the cards in the `rex` layout |
-| `header` | The heading inside the preview |
+| `title` | The heading of the list of keys |
 | `linenr`, `cursorline` | Line numbers and the highlighted line in the preview |
-
-In a dark theme, `card` uses the palette's black. If that is also the background
-of your theme, the cards don't stand out. Set `card` to another colour to fix
-this.
 
 ## Sources
 
@@ -328,6 +259,9 @@ is its ID and `origin.cwd` is its working directory.
 A source also accepts `title`, `layout`, `prompt`, `keys`, `matcher`,
 `formatters`, `hidden`, `ignored` and `follow`. Apart from `title`, these are the
 same as in `setup`, but apply only to this source.
+
+A source that gets its list from `items` or `fn` has no preview at first. Set
+`preview = true` on the source to open it with one.
 
 ### Pick from a list once
 

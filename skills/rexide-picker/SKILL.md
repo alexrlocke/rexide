@@ -40,10 +40,12 @@ later runs. `rexide setup --print` shows it without writing.
 Keys: Ctrl+Alt+F files, Ctrl+Alt+G live grep, Ctrl+Alt+B buffers,
 Ctrl+Alt+C changed files (git status), Ctrl+Alt+R resume. In the picker,
 `?` lists every key. Ctrl+Y changes where Enter opens a file: the app under
-the picker, a new editor or a running one. Follow links, maximize and the next
-layout have no key by default: bind them with
-`keys = { [KEY] = "toggle_follow" }`, or `"toggle_maximize"` or
-`"cycle_layout"`.
+the picker, a new editor or a running one. Ctrl+O shows or hides the preview, and
+Ctrl+L moves it to another side.
+
+Two actions have no key by default: `toggle_follow` follows symbolic links, and
+`toggle_maximize` makes the picker fill the window. Bind them with
+`keys = { ["ctrl+z"] = "toggle_maximize" }`.
 
 Options go in `setup` in init.lua (see docs/configure.md, and
 docs/editors.md for editors):
@@ -51,12 +53,16 @@ docs/editors.md for editors):
 ```lua
 require("rexide.picker").setup({
   bin = "/path/to/rexide",
-  layout = { preset = "ivy" },            -- default, vertical, vscode, telescope, select, dropdown, ivy, ivy_split, sidebar, rex, …
-  layouts = { "default", "ivy", "sidebar" },  -- what the cycle_layout action steps through
+  layout = {
+    input = "bottom",                     -- "top" (default) or "bottom"
+    preview = "right",                    -- "right", "bottom", "left", "top", or false for none
+    width = 0.7, height = 0.7,            -- fractions of the window, or numbers of cells
+    preview_size = 0.5,                   -- the fraction that the preview takes
+  },
   formatters = { file = { filename_first = true } },
   editor = { "neorex", "+{line}", "{path}" }, -- the new editor that Ctrl+Y offers (default: $VISUAL, then $EDITOR)
   hidden = true,                          -- list dot files
-  keys = { ["ctrl+l"] = "cycle_layout" },
+  keys = { ["ctrl+z"] = "toggle_maximize" },
   bind = { files = "ctrl+p" },
   sources = { todo = { extends = "grep", search = "TODO|FIXME" } },
   adapters = { claude = { enter = { file = { submit = "@{relpath|cc} " } } } },
@@ -86,6 +92,16 @@ rexide pick - --as jsonl --json < items.jsonl   # {"text", "path", "line", "data
 
 Use it to ask the user to choose files or one of several options instead of
 guessing. It needs a Rex block: outside one it says so.
+
+## Show something to the user
+
+To show a file or some text in a pane next to the terminal, use the preview block.
+Call `show` to change what it shows (see docs/preview.md):
+
+```sh
+block=$(rex block new --focus=false dev.rexide.preview '{"path": "/abs/file.go", "line": 42}')
+rex block call -b "$block" show '{"text": "All tests passed", "title": "Tests"}'
+```
 
 ## Editors
 

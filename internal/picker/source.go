@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -561,10 +560,4 @@ func ReadItems(r io.Reader, as string) []Item {
 	l := newItemList(match.SchemeDefault)
 	readItems(r, as, l)
 	return l.meta
-}
-
-// exists reports whether p names an existing file.
-func exists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
 }
