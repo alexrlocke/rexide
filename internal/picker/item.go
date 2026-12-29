@@ -58,7 +58,9 @@ func (it Item) Abs(root string) string {
 //
 // The block maps style names to colours. The names are "match", "dir", "file",
 // "dim", "line", "col", "mark", "icon", "added", "modified", "deleted" and
-// "untracked". If Fg is set, it overrides the colour of the style.
+// "untracked". If Fg is set, it overrides the colour of the style. Fg is either
+// a hex colour, such as "#ff0000", or the number of a colour in the terminal's
+// palette, from "0" to "255".
 type Span struct {
 	Text  string `json:"t"`
 	Style string `json:"s,omitempty"`

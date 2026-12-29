@@ -708,8 +708,10 @@ end
 --   sources     { name = options }, as for source()
 --   adapters    { name = options }, as for adapter()
 --   bind        { files = "ctrl+alt+f", ... }, or false for no keys
---   theme       { match = { fg = "#e5c07b", bold = true }, ... }
---   prompt      the text before the input (default: "> ")
+--   theme       { match = { fg = 5, bold = true }, ... }. See "Colours" in
+--               docs/configure.md.
+--   prompt      the text before the input (default: the prompt of the layout,
+--               or "> " if it has none)
 --   start       set to false to start the server only when it is first needed
 function M.setup(opts)
 	opts = opts or {}

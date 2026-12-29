@@ -51,7 +51,7 @@ docs/editors.md for editors):
 ```lua
 require("rexide.picker").setup({
   bin = "/path/to/rexide",
-  layout = { preset = "ivy" },            -- default, vertical, vscode, telescope, select, dropdown, ivy, ivy_split, sidebar, …
+  layout = { preset = "ivy" },            -- default, vertical, vscode, telescope, select, dropdown, ivy, ivy_split, sidebar, rex, …
   layouts = { "default", "ivy", "sidebar" },  -- what the cycle_layout action steps through
   formatters = { file = { filename_first = true } },
   editor = { "neorex", "+{line}", "{path}" }, -- the new editor that Ctrl+Y offers (default: $VISUAL, then $EDITOR)

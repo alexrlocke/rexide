@@ -558,6 +558,47 @@ func TestBorders(t *testing.T) {
 	}
 }
 
+// TestRexPreset checks that the rex preset draws no lines, and that the picker
+// follows the terminal's theme. With the default options, every colour must come
+// from the palette, so there must be no RGB colours.
+func TestRexPreset(t *testing.T) {
+	e := start(t)
+	write(t, filepath.Join(e.work, "code.go"), "package code\n\nfunc Code() {}\n")
+	_, block := e.session(t, "rex", "/bin/bash", "--norc", "--noprofile")
+	e.waitFor(t, block, "$")
+	picker := e.openPicker(t, block, "rexide_files", map[string]any{"layout": "rex"})
+	e.waitFor(t, picker, "Files")
+	e.typeRaw(t, picker, "codego")
+	s := e.waitFor(t, picker, " 1 package code")
+	for _, want := range []string{" ❯ codego", "\n     code.go", "^O preview  ^/ keys   1/"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("no %q:\n%s", want, s)
+		}
+	}
+	if strings.ContainsAny(s, "╭╮╰╯─│▌▘▝▖▗") {
+		t.Fatalf("want no lines and no marker:\n%s", s)
+	}
+	// bat colours the preview shortly after the plain text appears.
+	const coloured = "\x1b[38;5;5m\x1b[48;5;0mpackage"
+	deadline := time.Now().Add(wait)
+	for {
+		s = strings.ReplaceAll(e.r(t, "capture", "-b", picker, "--format=vt"), "\x1b[0m", "")
+		if strings.Contains(s, coloured) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the preview has no palette colours:\n%q", s)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if strings.Contains(s, "38;2;") || strings.Contains(s, "48;2;") {
+		t.Fatalf("the picker uses RGB colours:\n%q", s)
+	}
+	e.typeRaw(t, picker, "zzz")
+	e.waitFor(t, picker, "          No results")
+	e.r(t, "send-key", "-b", picker, "escape")
+}
+
 // TestCycleLayout presses a key that is bound to cycle_layout. A float changes
 // to another float in place. A change to a split opens the picker again with
 // the same query.

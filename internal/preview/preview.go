@@ -8,6 +8,7 @@ package preview
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -49,7 +50,8 @@ type Preview struct {
 type Previewer struct {
 	// Bat is the bat binary. If empty, previews are plain text.
 	Bat string
-	// Theme is the value for bat's --theme flag. If empty, bat chooses.
+	// Theme is the value for bat's --theme flag. If empty, it is "ansi",
+	// which uses the terminal's palette, so previews match the Rex theme.
 	Theme string
 	// TabWidth is the number of columns in a tab. Zero means 4.
 	TabWidth int
@@ -234,10 +236,7 @@ func (p *Previewer) bat(abs string) ([][]picker.Span, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	argv := []string{"--color=always", "--style=plain", "--paging=never", "--wrap=never", "--line-range=:5000", "--tabs=" + strconv.Itoa(p.tab())}
-	if p.Theme != "" {
-		argv = append(argv, "--theme="+p.Theme)
-	}
-	argv = append(argv, "--", abs)
+	argv = append(argv, "--theme="+cmp.Or(p.Theme, "ansi"), "--", abs)
 	cmd := exec.CommandContext(ctx, p.Bat, argv...)
 	cmd.Env = append(os.Environ(), "COLORTERM=truecolor", "BAT_PAGER=")
 	out, err := cmd.Output()

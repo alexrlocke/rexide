@@ -99,7 +99,7 @@ require("rexide.picker").setup({
 })
 ```
 
-rexide fills in the same [template fields](configure.md#adapters) that adapters
+rexide fills in the same [template fields](configure.md#templates) that adapters
 use:
 
 - `{path}` is the absolute path of the file. Always give it an argument of its

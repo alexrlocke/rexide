@@ -36,7 +36,8 @@ func TestParseANSI(t *testing.T) {
 		name, in, want string
 	}{
 		{name: "truecolor runs", in: "\x1b[38;2;255;0;0mred\x1b[0m plain", want: "<#ff0000:red> plain"},
-		{name: "256 colours and resets across lines", in: "\x1b[38;5;196mx\ny\x1b[39mz", want: "<#ff0000:x>\n<#ff0000:y>z"},
+		{name: "256 colours and resets across lines", in: "\x1b[38;5;196mx\ny\x1b[39mz", want: "<196:x>\n<196:y>z"},
+		{name: "basic and bright colours", in: "\x1b[34mx\x1b[92my", want: "<4:x><10:y>"},
 		{name: "tabs expand to the tab width", in: "a\tb", want: "a   b"},
 		{name: "backgrounds and other escapes are dropped", in: "\x1b[48;2;1;2;3m\x1b]8;;x\x07ok", want: "ok"},
 	}
@@ -113,7 +114,7 @@ func TestBatColours(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	got := p.Get(req)
-	if got.Pending || !strings.Contains(text(got.Lines), "<#") {
+	if got.Pending || !strings.Contains(text(got.Lines), "<5:package>") {
 		t.Fatalf("after bat: pending %v, text %q; want coloured", got.Pending, text(got.Lines))
 	}
 }

@@ -2,7 +2,9 @@
 -- picker, and the block uses it to draw the picker. It makes no calls to Rex.
 --
 -- A layout is a tree of boxes. Each box is "horizontal" or "vertical", and
--- holds other boxes or one of the windows "input", "list" and "preview".
+-- holds other boxes or one of the windows "input", "list", "preview" and
+-- "status". The status window is optional. It shows the hint and the count,
+-- which are in the input if a layout has no status window.
 --
 -- A size below 1 is a fraction of the parent, and a size of 1 or more is a
 -- number of cells. A size of 0 fills the parent.
@@ -14,7 +16,7 @@ local M = {}
 -- https://github.com/folke/snacks.nvim/blob/main/lua/snacks/picker/config/layouts.lua
 --
 -- Changes for rexide: the backdrop and main-window preview options are
--- removed, and the split presets are defined differently.
+-- removed, the split presets are defined differently, and the rex preset is new.
 M.presets = {
 	default = {
 		layout = {
@@ -101,6 +103,27 @@ M.presets = {
 		},
 	},
 }
+
+-- The rex preset matches the look of the Rex app. It has no lines, because Rex
+-- already draws a frame around the picker. Instead, the list and the preview
+-- are two shaded cards. The header of the preview lines up with the input, and
+-- its text lines up with the first row of the list.
+--
+-- A cell is about twice as high as it is wide, and Rex adds about one column of
+-- padding at each side. The gap of two columns therefore looks as wide as the
+-- space around the cards.
+M.presets.rex = {
+	flat = true, prompt = "❯ ",
+	layout = {
+		box = "horizontal", width = 0.7, min_width = 100, height = 0.7, border = "pad", gap = 2,
+		{ box = "vertical", border = "pad", fill = "card",
+			{ win = "input", height = 2, border = "hpad" },
+			{ win = "list", border = "none" },
+			{ win = "status", height = 2, border = "hpad" },
+		},
+		{ win = "preview", width = 0.5, border = "pad", fill = "card", header = "{preview}" },
+	},
+}
 M.presets.bottom = { preset = "ivy", layout = { row = -1 } }
 M.presets.top = { preset = "ivy", layout = { row = 0, border = "bottom", { border = "bottom" } } }
 M.presets.left = { preset = "sidebar" }
@@ -108,7 +131,7 @@ M.presets.right = { preset = "sidebar", layout = { position = "right" } }
 
 -- The presets that cycle_layout steps through, in order. The layouts option of
 -- setup replaces this list.
-M.cycle = { "default", "vertical", "ivy", "telescope", "dropdown", "vscode", "sidebar" }
+M.cycle = { "default", "vertical", "ivy", "telescope", "dropdown", "vscode", "sidebar", "rex" }
 
 -- default_preset picks the preset to use if none is set. It returns "default"
 -- for windows of 120 columns or more, and "vertical" for narrower ones.
@@ -150,7 +173,14 @@ M.merge = merge
 -- function(ctx) that returns either. ctx is { cols, rows }. The result has
 -- this form:
 --
---   { layout = tree, hidden = {...}, reverse = bool }
+--   { layout = tree, hidden = {...}, reverse = bool, flat = bool, prompt = text }
+--
+-- flat selects a simpler look. The current row has a highlight but no marker,
+-- messages such as "No results" are in the middle of the list, and the input
+-- shows the title while it is empty.
+--
+-- prompt is the text before the input. The prompt option of setup or of a
+-- source overrides it.
 function M.resolve(spec, ctx, presets)
 	presets = presets or M.presets
 	ctx = ctx or {}
@@ -295,6 +325,7 @@ local function edges(border)
 	if border == "bottom" then return 0, 1, 0, 0, true end
 	if border == "left" then return 0, 0, 1, 0, true end
 	if border == "right" then return 0, 0, 0, 1, true end
+	if border == "pad" then return 1, 1, 1, 1, false end
 	if border == "hpad" then return 0, 0, 1, 1, false end
 	if border == "vpad" then return 1, 1, 0, 0, false end
 	return 1, 1, 1, 1, true
@@ -349,7 +380,17 @@ end
 --
 --   { win = name or nil, x, y, w, h,       the area inside the border
 --     outer = { x, y, w, h },              the area with the border
---     border, title, title_pos, edges = { top, bottom, left, right } }
+--     border, title, title_pos, edges = { top, bottom, left, right },
+--     fill,                                the style that fills the box, or nil
+--     background,                          the fill behind the content, or nil
+--     header, header_y }                   the header and its row
+--
+-- fill is the name of a style. Its background covers the whole box, including
+-- the border. background is the box's own fill, or else that of the nearest box
+-- around it that has one.
+--
+-- A header takes two rows from the window: one for its text and a blank one
+-- below. If there is no room for them, header_y is nil.
 --
 -- opts.hidden hides more windows, as in { preview = true }.
 function M.compute(l, w, h, opts)
@@ -357,23 +398,27 @@ function M.compute(l, w, h, opts)
 	local root = prune(l.layout, hidden_set(l, opts.hidden))
 	local out = {}
 	if not root then return out end
-	local function place(node, x, y, bw, bh)
+	local function place(node, x, y, bw, bh, background)
 		local t, b, lft, r, drawn = edges(node.border)
 		-- Leave out the border if the box is too small for it.
 		if bw <= lft + r or bh <= t + b then t, b, lft, r, drawn = 0, 0, 0, 0, false end
 		local box_dir = node.box
+		local header_h = node.header and bh - t - b > 2 and 2 or 0
 		local box = {
 			win = node.win, outer = { x = x, y = y, w = bw, h = bh },
-			x = x + lft, y = y + t, w = bw - lft - r, h = bh - t - b,
+			x = x + lft, y = y + t + header_h, w = bw - lft - r, h = bh - t - b - header_h,
+			fill = node.fill, background = node.fill or background,
+			header = node.header, header_y = header_h > 0 and y + t or nil,
 			border = drawn and node.border or nil, edges = { t, b, lft, r },
 			title = node.title, title_pos = node.title_pos,
 			footer = node.footer, footer_pos = node.footer_pos,
 		}
 		out[#out + 1] = box
 		if node.win then return end
+		local gap = node.gap or 0
 		node = kids(node)
 		local horizontal = box_dir == "horizontal"
-		local total = horizontal and box.w or box.h
+		local total = (horizontal and box.w or box.h) - gap * (#node - 1)
 		-- Give the children with a fixed size their space first, including
 		-- their borders. The others share the rest.
 		local sizes, flex, used = {}, {}, 0
@@ -409,11 +454,11 @@ function M.compute(l, w, h, opts)
 		local pos = horizontal and box.x or box.y
 		for i, child in ipairs(node) do
 			if horizontal then
-				place(child, pos, box.y, sizes[i], box.h)
+				place(child, pos, box.y, sizes[i], box.h, box.background)
 			else
-				place(child, box.x, pos, box.w, sizes[i])
+				place(child, box.x, pos, box.w, sizes[i], box.background)
 			end
-			pos = pos + sizes[i]
+			pos = pos + sizes[i] + gap
 		end
 	end
 	place(root, 1, 1, w, h)

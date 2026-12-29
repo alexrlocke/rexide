@@ -167,3 +167,11 @@ test("layout: every preset cycle_layout steps through exists", function()
 		eq("table", type(layout.resolve(name, {}).layout), name)
 	end
 end)
+
+test("layout: rex lines up the preview with the input and the list", function()
+	local by = {}
+	for _, b in ipairs(layout.compute(layout.resolve("rex", {}), 100, 30)) do
+		if b.win then by[b.win] = { b.x, b.y, b.w, b.h } end
+	end
+	eq({ input = { 4, 3, 44, 2 }, list = { 3, 5, 46, 22 }, preview = { 53, 5, 46, 24 }, status = { 4, 27, 44, 2 } }, by)
+end)

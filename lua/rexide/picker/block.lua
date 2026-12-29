@@ -75,47 +75,66 @@ rex.on("session_view_changed", function(ctx, ev)
 	end
 end)
 
+-- The default styles, by name. The theme option of setup replaces them one by
+-- one. A number is a colour in the terminal's palette. Rex sets the palette
+-- from its theme, so the picker matches the theme.
+local grey = 8
+local highlight = { light = 252, dark = 237 }
 local theme_default = {
-	match = { fg = "#e5c07b", bold = true },
-	dir = { fg = "#7f848e" },
+	match = { fg = 3, bold = true },
+	dir = { fg = grey },
 	file = {},
-	dim = { fg = "#7f848e" },
-	line = { fg = "#d19a66" },
-	mark = { fg = "#98c379" },
+	dim = { fg = grey },
+	line = { fg = 3 },
+	mark = { fg = 2 },
 	icon = {},
-	added = { fg = "#98c379" },
-	modified = { fg = "#e5c07b" },
-	deleted = { fg = "#e06c75" },
-	untracked = { fg = "#56b6c2" },
-	border = { fg = "#5c6370" },
+	added = { fg = 2 },
+	modified = { fg = 3 },
+	deleted = { fg = 1 },
+	untracked = { fg = 6 },
+	border = { fg = grey },
 	-- The background of a "solid" border.
-	solid = { bg = "#3e4452" },
+	solid = { bg = highlight },
 	-- The colour of a "shadow" border.
-	shadow = { fg = "#181a1f" },
-	footer = { fg = "#7f848e" },
-	title = { fg = "#61afef", bold = true },
-	prompt = { fg = "#c678dd", bold = true },
-	counter = { fg = "#7f848e" },
-	hint = { fg = "#98c379" },
-	selected = { bg = "#2c313c" },
-	cursor = { fg = "#c678dd", bold = true },
-	marked = { fg = "#98c379", bold = true },
-	cursorline = { bg = "#2c313c" },
-	linenr = { fg = "#4b5263" },
-	notice = { fg = "#e5c07b", bold = true },
+	shadow = { fg = 0 },
+	footer = { fg = grey },
+	title = { fg = 4, bold = true },
+	prompt = { fg = 5, bold = true },
+	counter = { fg = grey },
+	hint = { fg = grey },
+	selected = { bg = highlight },
+	cursor = { fg = 5, bold = true },
+	marked = { fg = 2, bold = true },
+	cursorline = { bg = highlight },
+	-- The background of the cards in the rex layout.
+	card = { bg = { light = 255, dark = 0 } },
+	header = { bold = true },
+	linenr = { fg = grey },
+	notice = { fg = 3, bold = true },
 }
 
--- A cache of styles, keyed by name, colour, weight and selection.
+-- The name of the style that fills the box being drawn, or nil if the box shows
+-- the terminal's own background. draw sets it before it draws each box.
+local background
+
+-- A cache of the styles that style returns.
 local styles = {}
-local function style(theme, name, fg, bold, sel)
-	local key = (name or "") .. "|" .. (fg or "") .. "|" .. (bold and "b" or "") .. "|" .. (sel or "")
+
+-- style returns the style called name from the theme. fg and bold override its
+-- colour and weight. bg is the name of another style to take the background
+-- from, such as "selected". Without bg, text that has no background of its own
+-- gets the background of the box.
+local function style(theme, name, fg, bold, bg)
+	local base = theme[name or ""] or {}
+	bg = bg or not base.bg and background or nil
+	local key = (name or "") .. "|" .. (fg or "") .. "|" .. (bold and "b" or "") .. "|" .. (bg or "")
 	local s = styles[key]
 	if s then return s end
-	local base = theme[name or ""] or {}
-	local o = { fg = fg or base.fg, bold = bold or base.bold, dim = base.dim, italic = base.italic }
-	if sel then o.bg = theme[sel] and theme[sel].bg end
-	if theme[name or ""] and theme[name].bg and not sel then o.bg = theme[name].bg end
-	s = rex.tui.style(o)
+	s = rex.tui.style({
+		-- The server sends a palette colour as a string, such as "4".
+		fg = tonumber(fg) or fg or base.fg, bg = (theme[bg] or base).bg,
+		bold = bold or base.bold, dim = base.dim, italic = base.italic,
+	})
 	styles[key] = s
 	return s
 end
@@ -394,19 +413,21 @@ end
 local function draw_border(frame, c, b, vars)
 	local t, bt, l, r = b.edges[1], b.edges[2], b.edges[3], b.edges[4]
 	local o = b.outer
+	if b.fill then
+		local blank = style(c.theme, "", nil, nil, b.fill)(string.rep(" ", o.w))
+		for y = o.y, o.y + o.h - 1 do frame:print(o.x, y, blank) end
+	end
 	local bs = style(c.theme, b.border == "solid" and "solid" or "border")
 	local ch = layout.chars(b.border)
 	if b.border == "shadow" then
 		draw_shadow(frame, c, o)
 	elseif b.border then
 		if t == 1 then
-			local line = (l == 1 and ch.tl or ch.h) .. string.rep(ch.h, math.max(0, o.w - l - r)) .. (r == 1 and ch.tr or (o.w > l and ch.h or ""))
-			if l == 0 and r == 0 then line = string.rep(ch.h, o.w) end
+			local line = (l == 1 and ch.tl or "") .. string.rep(ch.h, math.max(0, o.w - l - r)) .. (r == 1 and ch.tr or "")
 			frame:print(o.x, o.y, bs(line))
 		end
 		if bt == 1 then
-			local line = (l == 1 and ch.bl or ch.h) .. string.rep(ch.h, math.max(0, o.w - l - r)) .. (r == 1 and ch.br or "")
-			if l == 0 and r == 0 then line = string.rep(ch.h, o.w) end
+			local line = (l == 1 and ch.bl or "") .. string.rep(ch.h, math.max(0, o.w - l - r)) .. (r == 1 and ch.br or "")
 			frame:print(o.x, o.y + o.h - 1, bs(line))
 		end
 		for y = o.y + t, o.y + o.h - 1 - bt do
@@ -442,12 +463,46 @@ local function hint_text(c)
 	return c.o.hint or ""
 end
 
-local function draw_input(frame, c, b)
-	local prompt = c.prompt or "> "
-	local pw = width(prompt)
-	local count = c.local_items and (c.matched .. "/" .. c.total)
-		or ((c.loading and "… " or "") .. tostring(c.matched or 0) .. "/" .. tostring(c.total or 0))
+-- count_text returns the number of matches and the number of items, as in
+-- "3/120". It starts with "…" while the list is loading.
+local function count_text(c)
+	return (c.loading and "… " or "") .. c.matched .. "/" .. c.total
+end
+
+-- draw_status draws the status line in the bottom row of its window. The hint,
+-- or a notice, is on the left. The active modes, the keys and the count are on
+-- the right. If there is not enough room, it leaves out the keys, and then cuts
+-- the hint.
+local function draw_status(frame, c, b, vars)
+	local keys = {}
+	-- add adds the first ctrl key that runs an action, as in "^O preview". It
+	-- adds nothing if the action has no such key.
+	local function add(action, name)
+		for _, it in ipairs(keymod.list(c.keys)) do
+			local ch = it[2] == action and it[1]:match("^ctrl%+(.)$")
+			if ch then keys[#keys + 1] = "^" .. ch:upper() .. " " .. name return end
+		end
+	end
+	if not c.local_items then add("toggle_preview", "preview") end
+	add("help", "keys")
+	local modes = layout.title("{live} {flags}", vars)
+	local count = (modes and modes:sub(2) .. "  " or "") .. count_text(c)
+	local y = b.y + b.h - 1
+	local right = table.concat(keys, "  ") .. (#keys > 0 and "   " or "") .. count
 	local hint = c.notice or hint_text(c)
+	if width(hint) + 2 + width(right) > b.w then right = count end
+	hint = trunc(hint, b.w - width(right) - 2)
+	frame:print(b.x, y, style(c.theme, c.notice and "notice" or "hint")(hint))
+	frame:print(b.x + math.max(0, b.w - width(right)), y, style(c.theme, "counter")(right))
+end
+
+local function draw_input(frame, c, b)
+	local prompt = c.prompt or c.l.prompt or "> "
+	local pw = width(prompt)
+	-- The status window, if there is one, shows the hint and the count instead.
+	local status = layout.find(c.boxes, "status")
+	local count = status and "" or count_text(c)
+	local hint = status and "" or c.notice or hint_text(c)
 	-- Keep 12 cells for the query. If there is no room for the hint and the
 	-- count, leave out the count, and then cut the hint.
 	local room = b.w - pw - 12
@@ -463,6 +518,12 @@ local function draw_input(frame, c, b)
 	local fw = math.max(1, b.w - pw - rw - 1)
 	local fr = region(frame, b.x + pw, b.y, fw, 1)
 	fr:field(c.field)
+	-- A field cannot take a style, so apply the background after drawing it.
+	if background then fr:apply(style(c.theme, "")) end
+	if c.l.flat and c.field.text == "" then
+		-- Leave the first cell for the cursor.
+		frame:print(b.x + pw + 1, b.y, style(c.theme, "dim")(trunc(c.title, fw - 1)))
+	end
 	local x = b.x + b.w - rw
 	if right ~= count then
 		frame:print(x, b.y, style(c.theme, c.notice and "notice" or "hint")(hint), style(c.theme, "counter")(count ~= "" and "  " .. count or ""))
@@ -487,7 +548,7 @@ local function draw_help(frame, c, b)
 		local yy = y + (i - 1) % per
 		local x = b.x + col * colw
 		frame:print(x, yy, style(c.theme, "match")(it[1] .. string.rep(" ", kw - width(it[1]) + 1)),
-			trunc(it[3], colw - kw - 2))
+			style(c.theme, "")(trunc(it[3], colw - kw - 2)))
 	end
 end
 
@@ -496,8 +557,12 @@ local function draw_list(frame, c, b)
 	local reverse = c.l.reverse
 	if c.matched == 0 then
 		local msg = c.note or (c.loading and "Loading…" or (c.id or c.local_items) and "No results" or "Starting…")
-		local y = reverse and (b.y + h - 1) or b.y
-		frame:print(b.x + 2, y, style(c.theme, "dim")(trunc(msg, b.w - 2)))
+		local x, y = b.x + 2, reverse and (b.y + h - 1) or b.y
+		msg = trunc(msg, b.w - 2)
+		if c.l.flat then
+			x, y = b.x + math.floor((b.w - width(msg)) / 2), b.y + math.floor((h - 1) / 2)
+		end
+		frame:print(x, y, style(c.theme, "dim")(msg))
 		return
 	end
 	for i = 0, h - 1 do
@@ -507,13 +572,18 @@ local function draw_list(frame, c, b)
 		local r = c.rows[pos - c.rows_off + 1]
 		local cur = pos == c.cursor
 		local sel = cur and "selected" or nil
-		local gutter = cur and style(c.theme, "cursor", nil, nil, sel)("▌") or " "
-		local mark = (r and r.sel) and style(c.theme, "marked", nil, nil, sel)("●") or (cur and style(c.theme, "", nil, nil, sel)(" ") or " ")
-		local gap = cur and style(c.theme, "", nil, nil, sel)(" ") or " "
-		local parts = { gutter, mark, gap }
+		local blank = style(c.theme, "", nil, nil, sel)(" ")
+		local gutter = cur and not c.l.flat and style(c.theme, "cursor", nil, nil, sel)("▌") or blank
+		local mark = (r and r.sel) and style(c.theme, "marked", nil, nil, sel)("●") or blank
+		local parts = { gutter, mark, blank }
 		local used = 3
 		if r then
 			for _, sp in ipairs(r.s or {}) do
+				-- A flat layout marks the current row only with a highlight.
+				-- Dim text is hard to read there, so use the normal colour.
+				if cur and c.l.flat and (sp.s == "dir" or sp.s == "dim") then
+					sp = { t = sp.t, s = "", fg = sp.fg, b = sp.b }
+				end
 				parts[#parts + 1] = span_styled(c, sp, sel)
 				used = used + width(sp.t)
 			end
@@ -523,8 +593,13 @@ local function draw_list(frame, c, b)
 	end
 end
 
-local function draw_preview(frame, c, b)
+local function draw_preview(frame, c, b, vars)
 	local pv = c.pv
+	local header = b.header_y and layout.title(b.header, vars)
+	if header then
+		-- layout.title adds a space at each end, which a header does not need.
+		frame:print(b.x, b.header_y, style(c.theme, "header")(trunc(header:sub(2, -2), b.w)))
+	end
 	if not pv or not pv.lines then
 		if c.matched == 0 then return end
 		frame:print(b.x + 1, b.y, style(c.theme, "dim")("…"))
@@ -595,16 +670,20 @@ local function draw(self, frame)
 		title = c.title, live = c.st and c.st.live and c.st.can_live, flags = flags_text(c),
 		preview = c.pv and c.pv.title or nil, layout = c.layout_name,
 	}
-	for _, b in ipairs(c.boxes) do draw_border(frame, c, b, vars) end
 	for _, b in ipairs(c.boxes) do
+		background = b.background
+		draw_border(frame, c, b, vars)
 		if b.win == "input" then
 			draw_input(frame, c, b)
 		elseif b.win == "list" then
 			if c.help then draw_help(frame, c, b) else draw_list(frame, c, b) end
 		elseif b.win == "preview" then
-			draw_preview(frame, c, b)
+			draw_preview(frame, c, b, vars)
+		elseif b.win == "status" then
+			draw_status(frame, c, b, vars)
 		end
 	end
+	background = nil
 	if c.t_key then
 		dlog(("lat draw key_to_draw_ms=%.2f"):format((now() - c.t_key) * 1000))
 		c.t_key = nil
