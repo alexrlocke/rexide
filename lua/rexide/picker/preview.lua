@@ -68,14 +68,18 @@ end
 -- label for every row.
 local LABEL_INTERVAL = 0.05
 
--- set_label(self, text) sets the title and the label of a block, which name its
--- pane in the Rex app. It keeps a label that the user has set.
+-- set_label(self, text, name) sets the label of a block, which names its pane in
+-- the Rex app. It keeps a label that the user has set.
+--
+-- It also sets the title, which the tab bar shows while the block has the focus.
+-- For a picker and its preview, the title is "Pick: " and the name. The name is
+-- optional, and is the same as text by default.
 --
 -- The label changes shortly after this function returns. Changing it at once
 -- would let Rex draw before the caller has finished.
-function M.set_label(self, text)
+function M.set_label(self, text, name)
 	local c = self.cache
-	self:set_title(text)
+	self:set_title(c.pair and "Pick: " .. (name or text) or text)
 	c.label = text
 	if c.label_timer or c.label_set == text then return end
 	c.label_timer = true
@@ -104,11 +108,11 @@ end
 
 -- label_text returns the label for a preview from the server. It puts the name
 -- of a file before its directory, because the app cuts off the end of a long
--- label.
+-- label. For a file in a directory, it also returns the name on its own.
 local function label_text(pv)
 	local dir, name = pv.title:match("^(.*)/([^/]+)$")
 	if pv.kind == "text" or not dir or dir == "" then return pv.title end
-	return name .. "  " .. dir
+	return name .. "  " .. dir, name
 end
 
 -- fetch gets the preview from the server, unless the block already has it. It

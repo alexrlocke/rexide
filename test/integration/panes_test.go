@@ -97,6 +97,17 @@ func TestPanes(t *testing.T) {
 	e.waitFor(t, block, "'docs/My Notes.md'")
 }
 
+// TestPanesTitle checks the titles that the tab bar shows while the picker or its
+// preview has the focus.
+func TestPanesTitle(t *testing.T) {
+	e := start(t)
+	_, block := e.session(t, "title", "/bin/bash", "--norc", "--noprofile")
+	picker, preview := e.openPanes(t, block, nil)
+	e.waitTitle(t, picker, `"Pick: work"`)
+	e.typeQuery(t, picker, "notes", "docs/My Notes.md")
+	e.waitTitle(t, preview, `"Pick: My Notes.md"`)
+}
+
 // TestPanesClose closes only the picker's pane. The preview must close with it.
 func TestPanesClose(t *testing.T) {
 	t.Parallel()

@@ -970,6 +970,8 @@ local function create(self, opts)
 	c.l = o.layout
 	c.keys = o.keys or keymod.build({})
 	c.title = o.title or "Pick"
+	-- The tab bar shows the title of the focused block, and not its label.
+	self:set_title("Pick: " .. c.title)
 	c.prompt = o.prompt
 	c.field = rex.tui.field()
 	c.cursor, c.top = 0, 0
@@ -1002,7 +1004,12 @@ local function create(self, opts)
 	-- Use the title from the server, which may come from "rexide pick
 	-- --title".
 	if res.title and res.title ~= "" then c.title = res.title end
-	if c.title ~= o.title then preview.set_label(self, c.title) end
+	if c.title ~= o.title then
+		preview.set_label(self, c.title)
+	elseif o.source == "files" then
+		-- Name the folder that is searched, which says more than "Files".
+		self:set_title("Pick: " .. (res.root:match("([^/]+)/*$") or res.root))
+	end
 	local q = res.query
 	if (q == nil or q == "") and o.query then q = o.query end
 	if q and q ~= "" then c.field.text = q end
