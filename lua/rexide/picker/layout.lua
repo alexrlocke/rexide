@@ -23,9 +23,11 @@ local M = {}
 M.next_side = { right = "bottom", bottom = "left", left = "top", top = "right" }
 
 -- The default sizes when the preview is beside the picker, and when it is above
--- or below. The minimum sizes are in cells.
-local beside = { width = 0.7, height = 0.7, preview_size = 0.5, min_width = 100, min_height = 10 }
-local stacked = { width = 0.5, height = 0.8, preview_size = 0.4, min_width = 80, min_height = 30 }
+-- or below. The minimum and maximum sizes are in cells. Beside the picker, the
+-- preview gets 80 to 100 columns and the list gets 40 to 50. The status line fits in
+-- 50 columns, even with a long hint such as "send → running agent (3)…".
+local beside = { width = 0.8, height = 0.8, preview_size = 2 / 3, min_width = 120, max_width = 150, min_height = 10 }
+local stacked = { width = 0.5, height = 0.8, preview_size = 0.6, min_width = 80, min_height = 30 }
 
 -- The minimum sizes in cells when the config sets a fraction.
 local MIN_WIDTH, MIN_HEIGHT = 80, 10
@@ -68,6 +70,7 @@ end
 function M.bounds(l, cols, rows)
 	local d = defaults(l.side)
 	local w = cells(l.width, cols, MIN_WIDTH, d.width, d.min_width)
+	if not l.width then w = math.min(w, d.max_width or w) end
 	local h = cells(l.height, rows, MIN_HEIGHT, d.height, d.min_height)
 	return { math.floor((cols - w) / 2) / cols, math.floor((rows - h) / 2) / rows, w / cols, h / rows }
 end

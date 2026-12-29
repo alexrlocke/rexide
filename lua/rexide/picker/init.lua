@@ -283,7 +283,7 @@ function M.open(name, ctx, args)
 
 	local l = layout.combine(src.layout, args.layout)
 	-- Two panes side by side need a window that is wide enough to read them.
-	l.side = l.side or (cols >= 100 and "right" or "bottom")
+	l.side = l.side or (cols >= 120 and "right" or "bottom")
 	-- This ID connects the picker to its preview. See preview.lua. The time makes it
 	-- different from the IDs that were used before the config was last loaded.
 	state.next_pair = state.next_pair + 1

@@ -579,7 +579,7 @@ func TestTheme(t *testing.T) {
 	e.typeRaw(t, picker, "codego")
 	e.waitFor(t, preview, "1 package code")
 	s := e.waitFor(t, picker, "\n   code.go")
-	for _, want := range []string{" ❯ codego", "^O preview  ^/ keys   1/"} {
+	for _, want := range []string{" ❯ codego", " ^/ keys   1/"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("no %q:\n%s", want, s)
 		}

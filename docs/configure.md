@@ -120,7 +120,7 @@ layout = {
 | Option | Values | Default |
 | --- | --- | --- |
 | `input` | `"top"` or `"bottom"` | `"top"` |
-| `preview` | `"right"`, `"bottom"`, `"left"`, `"top"`, `true` or `false` | `"right"`, or `"bottom"` in a window with fewer than 100 columns |
+| `preview` | `"right"`, `"bottom"`, `"left"`, `"top"`, `true` or `false` | `"right"`, or `"bottom"` in a window with fewer than 120 columns |
 | `width` | A [size](#size) | Depends on `preview` |
 | `height` | A [size](#size) | Depends on `preview` |
 | `preview_size` | A fraction, such as `0.4` | Depends on `preview` |
@@ -171,11 +171,12 @@ The default sizes depend on where the preview is:
 
 | Preview | `width` | `height` | `preview_size` |
 | --- | --- | --- | --- |
-| On the left or right | 0.7 | 0.7 | 0.5 |
-| At the top or bottom | 0.5 | 0.8 | 0.4 |
+| On the left or right | 0.8 | 0.8 | 2/3 |
+| At the top or bottom | 0.5 | 0.8 | 0.6 |
 
 In a small window, rexide makes the picker larger than these fractions so that you
-can still read it.
+can still read it. With the preview on the left or right, the picker is at most 150
+columns wide, unless you set `width`.
 
 ### Layout of a source
 

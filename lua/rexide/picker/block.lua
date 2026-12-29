@@ -305,27 +305,18 @@ local function count_text(c)
 end
 
 -- draw_status draws the status line. A notice, or else the hint, is on the
--- left. The keys, the active modes and the count are on the right. If there
--- isn't enough room, it leaves out the keys, and then cuts the text on the
--- left.
+-- left. The active modes and the count are on the right, after the key that opens
+-- the help. If there isn't enough room, it leaves out the key, and then cuts the
+-- text on the left.
 local function draw_status(frame, c, b)
-	local keys = {}
-	-- add adds the first ctrl key that runs an action, as in "^O preview". It
-	-- adds nothing if the action has no such key.
-	local function add(action, name)
-		for _, it in ipairs(keymod.list(c.keys)) do
-			local ch = it[2] == action and it[1]:match("^ctrl%+(.)$")
-			if ch then keys[#keys + 1] = "^" .. ch:upper() .. " " .. name return end
-		end
-	end
-	if not c.local_items then add("toggle_preview", "preview") end
-	add("help", "keys")
 	local modes = flags_text(c)
 	if c.st and c.st.live and c.st.can_live then modes = "live" .. (modes ~= "" and " " or "") .. modes end
-	local count = (modes ~= "" and modes .. "  " or "") .. count_text(c)
-	local right = table.concat(keys, "  ") .. (#keys > 0 and "   " or "") .. count
+	local right = (modes ~= "" and modes .. "  " or "") .. count_text(c)
 	local hint = c.notice or hint_text(c)
-	if width(hint) + 2 + width(right) > b.w then right = count end
+	if c.keys["ctrl+/"] == "help" then
+		local with_help = "^/ keys   " .. right
+		if width(hint) + 2 + width(with_help) <= b.w then right = with_help end
+	end
 	hint = trunc(hint, b.w - width(right) - 2)
 	frame:print(b.x, b.y, style(c.theme, c.notice and "notice" or "hint")(hint))
 	frame:print(b.x + math.max(0, b.w - width(right)), b.y, style(c.theme, "counter")(right))
