@@ -10,6 +10,8 @@ local origins = {
 	fish = { name = "fish", argv0 = "-fish", path = "/nix/store/x-fish/bin/fish", cwd = "/home/a/proj" },
 	bash = { name = "bash", argv0 = "bash", cwd = "/home/a/proj" },
 	nvim = { name = "nvim", argv0 = "nvim", cwd = "/home/a/proj" },
+	emacs = { name = "emacs-30.1", argv0 = "emacs", cwd = "/home/a/proj" },
+	emacs_nix = { name = ".emacs-wrapped", cwd = "/home/a/proj" },
 	ssh = { name = "ssh", argv0 = "ssh", cwd = "/home/a" },
 	codex = { name = "codex", argv0 = "codex", cwd = "/home/a/proj" },
 	python = { name = "python3", argv0 = "python3", cwd = "/home/a/proj" },
@@ -17,7 +19,7 @@ local origins = {
 }
 
 test("adapters: built-ins match the app", function()
-	local cases = { claude = "claude", claude_mac = "claude", neorex = "nvim", fish = "fish", bash = "bash", nvim = "nvim", ssh = "ssh", codex = "agent", python = "default", browser = "default" }
+	local cases = { claude = "claude", claude_mac = "claude", neorex = "nvim", fish = "fish", bash = "bash", nvim = "nvim", emacs = "emacs", emacs_nix = "emacs", ssh = "ssh", codex = "agent", python = "default", browser = "default" }
 	for o, want in pairs(cases) do eq(want, adapters.find(origins[o]).name, o) end
 end)
 
@@ -78,6 +80,7 @@ test("adapters: entries, sinks and the footer hint", function()
 	eq("@path → Claude Code", adapters.describe(claude, "file"))
 	eq("@path#L1 → Claude Code", adapters.describe(claude, "match"))
 	eq("open → Neovim", adapters.describe(adapters.find(origins.nvim), "file"))
+	eq("nothing: no plugin for Emacs", adapters.describe(adapters.find(origins.emacs), "file"))
 	-- There is no copy sink.
 	eq(nil, (adapters.sink({ copy = "{path}" })))
 	eq("path → fish", adapters.describe(adapters.find(origins.fish), "file"))
@@ -89,4 +92,19 @@ test("adapters: chunks keep characters whole", function()
 	eq({ "abc", "def", "g" }, adapters.chunks("abcdefg", 3))
 	eq({ "ab", "éc" }, adapters.chunks("abéc", 3))
 	eq({ "short" }, adapters.chunks("short", 800))
+end)
+
+test("adapters: the command for a new editor", function()
+	local vi = { "neorex", "+{line}", "{path}" }
+	local file = { kind = "file", path = "a.go", abspath = "/p/a.go" }
+	local hit = { kind = "match", path = "b c.go", abspath = "/p/b c.go", line = 5, col = 2 }
+	local cases = {
+		{ "no line: no +", vi, { file }, { "neorex", "/p/a.go" } },
+		{ "at a line", vi, { hit }, { "neorex", "+5", "/p/b c.go" } },
+		{ "only the first at its line", vi, { hit, file }, { "neorex", "+5", "/p/b c.go", "/p/a.go" } },
+		{ "a line on another file is ignored", vi, { file, hit }, { "neorex", "/p/a.go", "/p/b c.go" } },
+		{ "two matches in a file open it once", vi, { hit, { path = "b c.go", abspath = "/p/b c.go", line = 9 } }, { "neorex", "+5", "/p/b c.go" } },
+		{ "arguments after the path", { "ed", "{path}", "--wait" }, { file, hit }, { "ed", "/p/a.go", "/p/b c.go", "--wait" } },
+	}
+	for _, c in ipairs(cases) do eq(c[4], adapters.editor_command(c[2], c[3]), c[1]) end
 end)

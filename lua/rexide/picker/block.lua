@@ -11,9 +11,14 @@
 -- When the user chooses items, the block passes them to the action
 -- rexide_picker_deliver. That action sends them to the app registered for the
 -- block, or to an adapter if there is none.
+--
+-- The action cycle_target changes where the items open: in the app under the
+-- picker, in a new editor, or in a running one. If several editors are running,
+-- the block lists them in place of the items. See open_chooser.
 
 local layout = require("rexide.picker.layout")
 local keymod = require("rexide.picker.keys")
+local focus = require("rexide.picker.focus")
 local channel = require("rexide.picker.channel")
 local fuzzy = require("rexide.picker.fuzzy")
 
@@ -42,6 +47,33 @@ end
 local shared = { ch = nil }
 -- The queries typed for each source, newest last.
 local history = {}
+
+-- The tabs that were opened for a new editor, by window ID. Each entry is
+-- { session, origin, client, active }: origin is the block that the pick was
+-- made over, client is the app that made it, and active is whether the user is
+-- in the tab.
+local editor_tabs = {}
+
+-- When a tab closes, Rex shows the tab next to it. If the user was in an
+-- editor's tab, move the focus back to the block they picked from. This is not
+-- in the config module, because only a plugin's file can listen for events.
+rex.on("session_view_changed", function(ctx, ev)
+	local session = ev.session_id or ctx.session_id
+	local view
+	for id, tab in pairs(editor_tabs) do
+		if tab.session == session then
+			view = view or rex.call("session.view", { session_id = session }) or {}
+			local open = false
+			for _, w in ipairs(view.windows or {}) do open = open or w.window_id == id end
+			if open then
+				tab.active = view.active_window_id == id
+			else
+				editor_tabs[id] = nil
+				if tab.active then focus.block(session, tab.origin, tab.client) end
+			end
+		end
+	end
+end)
 
 local theme_default = {
 	match = { fg = "#e5c07b", bold = true },
@@ -395,22 +427,45 @@ local function span_styled(c, sp, sel)
 	return style(c.theme, sp.s, sp.fg, sp.b, sel)(sp.t)
 end
 
+-- hint_text returns the footer text that says what Enter does.
+local function hint_text(c)
+	if c.back then return "⏎ open → this editor" end
+	if c.target == "new" then
+		if not c.targets.new then return c.targets.no_editor end
+		return "⏎ open → new " .. c.targets.new.name
+	end
+	if c.target == "running" then
+		local list = c.targets.running
+		if #list == 1 then return "⏎ open → " .. list[1].title end
+		return "⏎ open → running editor (" .. #list .. ")…"
+	end
+	return c.o.hint or ""
+end
+
 local function draw_input(frame, c, b)
 	local prompt = c.prompt or "> "
 	local pw = width(prompt)
 	local count = c.local_items and (c.matched .. "/" .. c.total)
 		or ((c.loading and "… " or "") .. tostring(c.matched or 0) .. "/" .. tostring(c.total or 0))
-	local hint = c.notice or c.o.hint or ""
+	local hint = c.notice or hint_text(c)
+	-- Keep 12 cells for the query. If there is no room for the hint and the
+	-- count, leave out the count, and then cut the hint.
+	local room = b.w - pw - 12
 	local right = count
-	if hint ~= "" and width(hint) + width(count) + pw + 12 < b.w then right = hint .. "  " .. count end
+	if hint ~= "" and width(hint) + 2 + width(count) < room then
+		right = hint .. "  " .. count
+	elseif hint ~= "" and room > 8 then
+		right, count = trunc(hint, room - 1), ""
+		hint = right
+	end
 	local rw = width(right)
 	frame:print(b.x, b.y, style(c.theme, "prompt")(prompt))
 	local fw = math.max(1, b.w - pw - rw - 1)
 	local fr = region(frame, b.x + pw, b.y, fw, 1)
 	fr:field(c.field)
 	local x = b.x + b.w - rw
-	if hint ~= "" and right ~= count then
-		frame:print(x, b.y, style(c.theme, c.notice and "notice" or "hint")(hint), style(c.theme, "counter")("  " .. count))
+	if right ~= count then
+		frame:print(x, b.y, style(c.theme, c.notice and "notice" or "hint")(hint), style(c.theme, "counter")(count ~= "" and "  " .. count or ""))
 	else
 		frame:print(x, b.y, style(c.theme, "counter")(count))
 	end
@@ -503,6 +558,18 @@ local function draw_preview(frame, c, b)
 	end
 end
 
+-- place_boxes computes the position of each window in a block of w by h cells.
+-- It returns true if the positions changed.
+local function place_boxes(c, w, h)
+	local key = w .. "x" .. h .. "|" .. tostring(c.hide_preview)
+	c.w, c.h = w, h
+	if key == c.boxes_key then return false end
+	c.boxes = layout.compute(c.l, w, h, { hidden = { preview = c.hide_preview } })
+	c.boxes_key = key
+	dlog("boxes", #c.boxes, w, h, rex.json.encode(c.l):sub(1, 400))
+	return true
+end
+
 local function draw(self, frame)
 
 	local c = C(self)
@@ -512,14 +579,7 @@ local function draw(self, frame)
 		return
 	end
 	local w, h = frame.width, frame.height
-	local hidden = { preview = c.hide_preview }
-	local key = w .. "x" .. h .. "|" .. tostring(c.hide_preview)
-	local resized = key ~= c.boxes_key
-	if resized then
-		c.boxes = layout.compute(c.l, w, h, { hidden = hidden })
-		c.boxes_key = key
-		dlog("boxes", #c.boxes, w, h, rex.json.encode(c.l):sub(1, 400))
-	end
+	local resized = place_boxes(c, w, h)
 	scroll(c)
 	-- draw may not call the server, so request the rows after it returns.
 	if (resized or needs_rows(c)) and not c.requery then
@@ -552,38 +612,106 @@ local function draw(self, frame)
 	want_preview(self)
 end
 
--- finish passes the chosen items to the config, then closes the picker.
-local function finish(self, action)
-	local c = C(self)
-	local items, root
-	if c.local_items then
-		items = {}
-		local any = false
-		for i, on in pairs(c.local_sel) do
-			if on then any = true end
-		end
-		if any then
-			for i, it in ipairs(c.local_items) do
-				if c.local_sel[i] then items[#items + 1] = it end
-			end
-		elseif c.local_res and c.local_res[c.cursor + 1] then
-			items[1] = c.local_items[c.local_res[c.cursor + 1][1]]
-		end
-		root = c.o.spec.root
-	else
+-- chosen_items returns the items that an action applies to, and their root.
+-- These are the selected items, or the item under the cursor if none is
+-- selected. It returns nil and an error if the server fails.
+local function chosen_items(c, action)
+	if not c.local_items then
 		local res, err = call(c, "picker.chosen", { id = c.id, pos = c.cursor, all = action == "qflist" })
-		if not res then
-			c.notice = tostring(err)
-			self:redraw()
-			return
-		end
-		items, root = res.items or {}, res.root
+		if not res then return nil, tostring(err) end
+		return res.items or {}, res.root
 	end
-	if #items == 0 then return end
-	local result = rex.invoke("rexide_picker_deliver", {
-		action = action, items = items, root = root, origin = c.o.origin,
+	local items = {}
+	for i, it in ipairs(c.local_items) do
+		if c.local_sel[i] then items[#items + 1] = it end
+	end
+	local at = c.local_res and c.local_res[c.cursor + 1]
+	if #items == 0 and at then items[1] = c.local_items[at[1]] end
+	return items, c.o.spec.root
+end
+
+-- The actions that open items. Only these use the target.
+local open_actions = { confirm = true, open = true, open_split = true, open_vsplit = true, open_tab = true, qflist = true }
+
+-- openable returns true if an editor can open all of the items.
+local function openable(items)
+	for _, it in ipairs(items) do
+		if not it.path or it.kind == "item" then return false end
+	end
+	return true
+end
+
+-- The fields of the state that describe the list. The chooser replaces them
+-- while it is open.
+local list_state = {
+	"cursor", "top", "pv_top", "rows", "rows_off", "matched", "total", "loading", "partial", "note", "st", "title",
+	"local_items", "local_texts", "local_sel", "local_res", "hide_preview",
+}
+
+-- The actions that work in the chooser. It ignores the others.
+local chooser_actions = {
+	confirm = true, open = true, open_split = true, open_vsplit = true, open_tab = true, cancel = true, help = true,
+	list_down = true, list_up = true, list_scroll_down = true, list_scroll_up = true, list_top = true, list_bottom = true,
+}
+
+-- open_chooser lists the running editors in place of the items. Enter sends the
+-- items to an editor, and Esc goes back to the items. The state of the items'
+-- list is kept in c.back, so that the picker can show it again if the editor
+-- doesn't take the items.
+local function open_chooser(self, action, items, root)
+	local c = C(self)
+	local back = { action = action, items = items, root = root, query = c.field.text }
+	for _, k in ipairs(list_state) do back[k] = c[k] end
+	c.back = back
+	c.local_items, c.local_texts, c.local_sel = {}, {}, {}
+	local home = os.getenv("HOME") .. "/"
+	local function tilde(p)
+		if (p .. "/"):sub(1, #home) == home then return "~" .. p:sub(#home) end
+		return p
+	end
+	for i, e in ipairs(c.targets.running) do
+		local file = e.file or ""
+		if file:sub(1, #e.cwd + 1) == e.cwd .. "/" then file = file:sub(#e.cwd + 2) end
+		c.local_items[i] = { text = e.name .. "  " .. tilde(e.cwd), detail = tilde(file), editor = e }
+		c.local_texts[i] = c.local_items[i].text
+	end
+	c.title, c.st, c.note, c.hide_preview = "Open in", nil, nil, true
+	c.cursor, c.top, c.pv_top = 0, 0, 0
+	c.field.text = ""
+	-- The list is wider without the preview. Rows are cut to its width, so
+	-- place it first.
+	place_boxes(c, c.w, c.h)
+	local_query(c)
+end
+
+-- close_chooser goes back to the list of items.
+local function close_chooser(self)
+	local c = C(self)
+	local back = c.back
+	for _, k in ipairs(list_state) do c[k] = back[k] end
+	c.field.text, c.back = back.query, nil
+	place_boxes(c, c.w, c.h)
+	query(self)
+end
+
+-- deliver passes items to the config, and closes the picker unless the config
+-- asks to keep it open. target is nil for the app under the picker, { new =
+-- true } for a new editor, or an editor from c.targets.running.
+local function deliver(self, action, items, root, target)
+	local c = C(self)
+	local result, err = rex.invoke("rexide_picker_deliver", {
+		action = action, items = items, root = root, origin = c.o.origin, target = target,
 		adapter = c.o.adapter, source = c.o.source, query = c.field.text, token = c.o.token, print = c.o.print,
-	}) or {}
+	})
+	if target and not result then result = { notice = tostring(err), keep = true } end
+	result = result or {}
+	if result.keep then
+		c.notice = result.notice
+		return
+	end
+	if result.tab then
+		editor_tabs[result.tab] = { session = c.o.origin.session, origin = c.o.origin.block, client = c.o.origin.client, active = true }
+	end
 	c.closed = true
 	if c.id then
 		call(c, "picker.close", { id = c.id, query = c.field.text, cursor = c.cursor,
@@ -602,8 +730,44 @@ local function finish(self, action)
 	self:close()
 end
 
+-- finish runs an action on the chosen items. In the chooser, it sends the items
+-- to the editor under the cursor.
+local function finish(self, action)
+	local c = C(self)
+	if c.back then
+		local at = c.local_res and c.local_res[c.cursor + 1]
+		if not at then return end
+		local editor, back = c.local_items[at[1]].editor, c.back
+		close_chooser(self)
+		-- Enter repeats the action that opened the chooser. A split or tab key
+		-- replaces it.
+		deliver(self, action == "confirm" and back.action or action, back.items, back.root, editor)
+		return
+	end
+	local items, root = chosen_items(c, action)
+	if not items then
+		c.notice = root
+		return
+	end
+	if #items == 0 then return end
+	local target
+	if open_actions[action] and c.target then
+		if not openable(items) then
+			c.notice = "only files open in an editor"
+			return
+		end
+		target = { new = true }
+	end
+	if target and c.target == "running" then
+		if #c.targets.running > 1 then return open_chooser(self, action, items, root) end
+		target = c.targets.running[1]
+	end
+	deliver(self, action, items, root, target)
+end
+
 local function cancel(self)
 	local c = C(self)
+	if c.back then return close_chooser(self) end
 	c.closed = true
 	if c.id then call(c, "picker.close", { id = c.id, query = c.field.text, cursor = c.cursor }) end
 	local h = history[c.o.source or ""] or {}
@@ -650,6 +814,25 @@ local function notify(self, text)
 	self:after(1.5, function() if c.notice == text then c.notice = nil self:redraw() end end)
 end
 
+-- cycle_target changes where a pick opens: the app under the picker, a new
+-- editor, then a running editor if there is one. It asks for the editors each
+-- time, because one may have started or closed since.
+local function cycle_target(self)
+	local c = C(self)
+	if c.o.print or c.o.token then notify(self, "rexide pick only prints the choice") return end
+	-- A source of kind item doesn't say what its items are, so look at them.
+	if c.o.kind == "item" and not openable(chosen_items(c, "confirm") or {}) then
+		notify(self, "only files open in an editor")
+		return
+	end
+	local res, err = rex.invoke("rexide_picker_targets", { origin = c.o.origin })
+	if not res then notify(self, tostring(err)) return end
+	c.targets = res
+	if not c.target then c.target = "new"
+	elseif c.target == "new" and #res.running > 0 then c.target = "running"
+	else c.target = nil end
+end
+
 -- cycle_layout switches to the next preset in the config's layouts. A float
 -- changes to another float in place. If either layout is a split, the picker
 -- opens again with the same query.
@@ -662,7 +845,7 @@ local function cycle_layout(self)
 	local name = names[i % #names + 1]
 	local args = {
 		layout = name, source = c.o.source, session_id = c.o.session_id,
-		block = c.o.origin and c.o.origin.block, split = c.o.split or not c.o.bounds,
+		block = c.o.origin and c.o.origin.block, client = c.o.origin and c.o.origin.client, split = c.o.split or not c.o.bounds,
 	}
 	local res = rex.invoke("rexide_picker_relayout", args)
 	if not res then notify(self, "can't switch layout") return end
@@ -781,6 +964,7 @@ local actions = {
 	toggle_preview = function(self) toggle(self, "preview") end,
 	toggle_maximize = function(self) toggle(self, "maximize") end,
 	cycle_layout = cycle_layout,
+	cycle_target = cycle_target,
 	history_back = function(self)
 		local c = C(self)
 		local h = history[c.o.source or ""] or {}
@@ -816,6 +1000,11 @@ local function key(self, ev)
 	-- "?" opens the help only if the input is empty. Otherwise it is typed as
 	-- text.
 	if ev.key == "?" and c.field.text ~= "" then name = nil end
+	c.notice = nil
+	if name and c.back and not chooser_actions[name] then
+		self:redraw()
+		return
+	end
 	if name then
 		local fn = actions[name]
 		if fn then

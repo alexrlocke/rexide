@@ -39,12 +39,14 @@ later runs. `rexide setup --print` shows it without writing.
 
 Keys: Ctrl+Alt+F files, Ctrl+Alt+G live grep, Ctrl+Alt+B buffers,
 Ctrl+Alt+C changed files (git status), Ctrl+Alt+R resume. In the picker,
-`?` lists every key. Follow links, maximize and the next layout have no key
-by default: bind them with `keys = { [KEY] = "toggle_follow" }`, or
-`"toggle_maximize"` or `"cycle_layout"`.
+`?` lists every key. Ctrl+Y changes where Enter opens a file: the app under
+the picker, a new editor or a running one. Follow links, maximize and the next
+layout have no key by default: bind them with
+`keys = { [KEY] = "toggle_follow" }`, or `"toggle_maximize"` or
+`"cycle_layout"`.
 
-Options go in `setup` in init.lua (see the README's Configure
-section, and docs/configure.md for layouts and adapters):
+Options go in `setup` in init.lua (see docs/configure.md, and
+docs/editors.md for editors):
 
 ```lua
 require("rexide.picker").setup({
@@ -52,6 +54,7 @@ require("rexide.picker").setup({
   layout = { preset = "ivy" },            -- default, vertical, vscode, telescope, select, dropdown, ivy, ivy_split, sidebar, …
   layouts = { "default", "ivy", "sidebar" },  -- what the cycle_layout action steps through
   formatters = { file = { filename_first = true } },
+  editor = { "neorex", "+{line}", "{path}" }, -- the new editor that Ctrl+Y offers (default: $VISUAL, then $EDITOR)
   hidden = true,                          -- list dot files
   keys = { ["ctrl+l"] = "cycle_layout" },
   bind = { files = "ctrl+p" },
@@ -98,3 +101,26 @@ lists the editor's buffers. The footer says
 `⏎ open → Neovim` (or Vim, neorex) when it's registered; if it says
 `open → Neovim` with a note that it "isn't registered", the plugin isn't
 loaded. Pickers open with Rex's keys; the plugins only receive.
+
+rexide has no Emacs plugin, so Enter does nothing over Emacs.
+
+### Open in an editor from another app
+
+The user can also open files in an editor from another app, such as Claude
+Code. They press Ctrl+Y in the picker until the footer names the editor, then
+Enter.
+
+- `open → new nvim` starts a new editor. It runs the `editor` option from
+  `setup`, or `$VISUAL` or `$EDITOR` from the user's shell.
+- `open → neorex (folder)` uses a running editor. `open → running editor (3)…`
+  lists several to choose from.
+
+If it doesn't work:
+
+- The footer says `no editor`: set the `editor` option.
+- A running editor isn't offered: it must be Neovim or neorex, in the same Rex
+  session, with the plugin loaded. Run `rexide doctor` in its block to check.
+- The file opens, but the Rex app stays on the old tab: the user must turn on
+  Remote Control in the app's settings.
+- The picker says that the editor `is suspended`: run `fg` in its pane.
+- neorex says that it `is too old`: update it to a release after 0.3.3.

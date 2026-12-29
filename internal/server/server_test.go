@@ -520,6 +520,106 @@ func TestDeliverToGone(t *testing.T) {
 	ed.Close()
 }
 
+// TestReceiverList checks that receiver.list returns the receivers in the given
+// blocks, except the one under the picker.
+func TestReceiverList(t *testing.T) {
+	dir := sockDir(t)
+	_, c := testServer(t, Options{Dir: dir})
+	fakeReceiver(t, dir, map[string]any{"kind": "nvim", "name": "one", "pids": []int{101}, "blocks": []string{"block:1"}, "cwd": "/a", "file": "/a/x.go"}, nil, false)
+	fakeReceiver(t, dir, map[string]any{"kind": "neorex", "name": "two", "blocks": []string{"block:2", "block:3"}}, nil, false)
+	fakeReceiver(t, dir, map[string]any{"kind": "nvim", "name": "elsewhere", "blocks": []string{"block:9"}}, nil, false)
+	session := []string{"block:0", "block:1", "block:2", "block:3"}
+	cases := []struct {
+		name   string
+		params map[string]any
+		want   string
+	}{
+		{name: "over another app: each editor once, however many panes", params: map[string]any{"blocks": session, "block": "block:0", "pids": []int{7}}, want: "one,two"},
+		{name: "over a pane of one", params: map[string]any{"blocks": session, "block": "block:3", "pids": []int{7}}, want: "one"},
+		{name: "over the shell of a suspended one", params: map[string]any{"blocks": session, "block": "block:1", "pids": []int{7}}, want: "one,two"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := call[struct {
+				Receivers []Receiver `json:"receivers"`
+			}](t, c, "receiver.list", tc.params)
+			var names []string
+			for _, r := range res.Receivers {
+				if r.ID == "" {
+					t.Fatalf("%s has no ID", r.Name)
+				}
+				names = append(names, r.Name)
+			}
+			if got := strings.Join(names, ","); got != tc.want {
+				t.Fatalf("listed %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDeliverByID sends items to a receiver that is not under the picker.
+func TestDeliverByID(t *testing.T) {
+	dir := sockDir(t)
+	_, c := testServer(t, Options{Dir: dir})
+	reg := map[string]any{"kind": "neorex", "name": "neorex", "blocks": []string{"block:a"}, "kinds": []string{"file"}}
+	ed, got := fakeReceiver(t, dir, reg, nil, false)
+	list := func() Receiver {
+		t.Helper()
+		rs := call[struct {
+			Receivers []Receiver `json:"receivers"`
+		}](t, c, "receiver.list", map[string]any{"blocks": []string{"block:a", "block:b"}}).Receivers
+		if len(rs) != 1 {
+			t.Fatalf("%d receivers, want 1", len(rs))
+		}
+		return rs[0]
+	}
+	id := list().ID
+	// The ID stays the same when the app registers again.
+	reg["blocks"] = []string{"block:b"}
+	call[map[string]any](t, ed, "receiver.register", reg)
+	if again := list().ID; again != id {
+		t.Fatalf("the ID changed from %q to %q", id, again)
+	}
+
+	res := call[struct {
+		Delivered bool   `json:"delivered"`
+		Block     string `json:"block"`
+	}](t, c, "receiver.deliver", map[string]any{"id": id, "verb": "edit", "kind": "file", "items": []any{}})
+	// The receiver didn't say where the items opened, so it is one of its
+	// blocks.
+	if !res.Delivered || res.Block != "block:b" {
+		t.Fatalf("deliver = %+v, want it delivered in block:b", res)
+	}
+	if l := next(t, got); !strings.Contains(l, `"locate":true`) || !strings.Contains(l, `"block":""`) {
+		t.Fatalf("the receiver got %s, want locate and no block", l)
+	}
+	if res := call[map[string]any](t, c, "receiver.deliver", map[string]any{"id": "r0-0", "verb": "edit", "items": []any{}}); res["delivered"] != false {
+		t.Fatalf("deliver to an unknown ID = %v", res)
+	}
+}
+
+// TestDeliverToStopped delivers to an app that has stopped reading its
+// connection. The call must end, even if the items fill the socket's buffer.
+func TestDeliverToStopped(t *testing.T) {
+	dir := sockDir(t)
+	s, c := testServer(t, Options{Dir: dir, receiverTimeout: 100 * time.Millisecond})
+	nc, err := net.Dial("unix", SocketPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	nc.Write([]byte(`{"v":1,"id":1,"method":"receiver.register","params":{"kind":"nvim","name":"Neovim","blocks":["block:z"]}}` + "\n"))
+	bufio.NewReader(nc).ReadString('\n')
+	id := s.findReceiver("block:z", nil, "", "").ID
+	items := []string{strings.Repeat("x", 1<<20)}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err = c.Call(ctx, "receiver.deliver", map[string]any{"id": id, "verb": "edit", "items": items}, nil)
+	if pe, ok := err.(*proto.Error); !ok || pe.Message != "Neovim isn't responding" {
+		t.Fatalf("deliver = %v, want Neovim isn't responding", err)
+	}
+}
+
 func TestReceiverErrors(t *testing.T) {
 	cases := []struct {
 		name   string

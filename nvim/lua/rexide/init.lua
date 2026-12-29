@@ -22,6 +22,10 @@
 -- was picked over. The plugin reads the blocks and windows from
 -- vim.g.neorex_panes, and updates them on the User autocommand
 -- NeorexPanesChanged.
+--
+-- The user can also send a pick to this Neovim from another app in the same Rex
+-- session. It opens in the current window. The picker shows each Neovim's working
+-- directory and current file, so the plugin registers again when they change.
 
 local M = {}
 
@@ -31,6 +35,10 @@ local PROTOCOL = 1
 -- The verbs and item kinds that this plugin accepts.
 M.VERBS = { "edit", "split", "vsplit", "tab", "qflist" }
 M.KINDS = { "file", "match", "range" }
+
+-- The time to wait for neorex to set vim.g.neorex_panes, in milliseconds. If it
+-- hasn't by then, setup warns that this neorex is too old.
+M._panes_wait = 5000
 
 -- pipe is the open connection, and connecting is one that has not opened yet.
 local state = { opts = {}, pipe = nil, connecting = nil, buf = "", next_id = 0, pending = {}, retry = 0 }
@@ -86,17 +94,35 @@ end
 local function item_path(it, root)
 	local p = it.abspath
 	if not p or p == "" then p = it.path end
-	if p and p ~= "" and root ~= "" and not p:match("^/") then p = root .. "/" .. p end
+	if p and p ~= "" and root and root ~= "" and not p:match("^/") then p = root .. "/" .. p end
 	return p
+end
+
+-- locate finds the Rex block that shows `win`, and calls done(block).
+--
+-- neorex creates the pane for a new window only when Neovim is next idle. So
+-- locate checks every 10 ms with a timer, because vim.wait would keep Neovim
+-- busy. It gives up after `tries` checks, about a second by default, and calls
+-- done(nil). That is before the server's own time limit.
+local function locate(win, done, tries)
+	if not vim.g.neorex then return done(state.opts.block or os.getenv("REX_BLOCK")) end
+	for _, p in ipairs(vim.g.neorex_panes or {}) do
+		if p.win == win then return done(p.block) end
+	end
+	tries = tries or 100
+	if tries == 0 then return done(nil) end
+	vim.defer_fn(function() locate(win, done, tries - 1) end, 10)
 end
 
 local open_cmd = { edit = "edit", split = "split", vsplit = "vsplit", tab = "tabedit" }
 
+-- The handlers for the server's calls, by method name. A handler takes the
+-- parameters and returns the result. If the result isn't ready yet, it returns a
+-- function(done) instead, and calls done(result) later.
 local methods = {}
 
--- receiver.deliver opens items in the window for `block`. Its parameters are {
--- block, verb, items, root }.
-methods["receiver.deliver"] = function(p)
+-- open_items opens the items of a receiver.deliver call.
+local function open_items(p)
 	local items, how = p.items or {}, p.verb or "edit"
 	local cmd = open_cmd[how]
 	if not cmd and how ~= "qflist" then error("no verb " .. tostring(how)) end
@@ -111,7 +137,7 @@ methods["receiver.deliver"] = function(p)
 		end
 		vim.fn.setqflist({}, " ", { title = "rexide", items = list })
 		vim.cmd("copen")
-		return vim.empty_dict()
+		return
 	end
 	for i, it in ipairs(items) do
 		local path = item_path(it, p.root)
@@ -129,7 +155,28 @@ methods["receiver.deliver"] = function(p)
 			end
 		end
 	end
-	return vim.empty_dict()
+end
+
+-- receiver.deliver opens items in this Neovim. Its parameters are:
+--
+--   block     the block that the pick was made over. The items open in its
+--             window, or in the current window if block is empty.
+--   verb      one of M.VERBS
+--   items     the items to open
+--   root      the directory that relative paths start from
+--   expires   a Unix time in milliseconds. After it, the call is an error.
+--   locate    if true, the result is { block }, where the items opened
+methods["receiver.deliver"] = function(p)
+	if p.expires then
+		local sec, usec = uv.gettimeofday()
+		if sec * 1000 + usec / 1000 > p.expires then error("the call has expired") end
+	end
+	open_items(p)
+	if not p.locate then return vim.empty_dict() end
+	local win = vim.api.nvim_get_current_win()
+	return function(done)
+		locate(win, function(block) done(block and { block = block } or vim.empty_dict()) end)
+	end
 end
 
 -- buffers returns the listed buffers, with the one shown in `win` first.
@@ -170,6 +217,9 @@ local function on_message(msg)
 				reply.error = { code = "unknown_method", message = "no method " .. msg.method }
 			else
 				local ok, res = pcall(fn, msg.params or {})
+				if ok and type(res) == "function" then
+					return res(function(result) send({ id = msg.id, result = result }) end)
+				end
 				if ok then reply.result = res else reply.error = { code = "internal", message = tostring(res) } end
 			end
 			if msg.id then send(reply) end
@@ -214,21 +264,29 @@ function M.pids()
 	return out
 end
 
+-- current_file returns the path of the current file, or nil if there is none. In
+-- a special buffer, such as a terminal, it returns the last file.
+local function current_file()
+	if vim.bo.buftype == "" then state.file = vim.api.nvim_buf_get_name(0) end
+	return state.file ~= "" and state.file or nil
+end
+
 local function register()
+	state.sent_file = current_file()
 	if vim.g.neorex then
 		local blocks = {}
 		for i, p in ipairs(vim.g.neorex_panes or {}) do blocks[i] = p.block end
 		call("receiver.register", {
 			-- No pids: the process in each block is neorex's helper, not this
 			-- Neovim. Without pids, the server matches on blocks alone.
-			kind = "neorex", name = "neorex", cwd = uv.cwd(), blocks = blocks,
+			kind = "neorex", name = "neorex", cwd = uv.cwd(), file = state.sent_file, blocks = blocks,
 			verbs = M.VERBS, kinds = M.KINDS, sources = { "buffers" },
 		})
 		return
 	end
 	local block = state.opts.block or os.getenv("REX_BLOCK")
 	call("receiver.register", {
-		kind = "nvim", name = "Neovim", pids = M.pids(), cwd = uv.cwd(),
+		kind = "nvim", name = "Neovim", pids = M.pids(), cwd = uv.cwd(), file = state.sent_file,
 		blocks = (block and block ~= "") and { block } or {},
 		verbs = M.VERBS, kinds = M.KINDS, sources = { "buffers" },
 	})
@@ -283,6 +341,13 @@ function M.setup(opts)
 	state.opts = opts or {}
 	state.stopped = false
 	M.connect()
+	if vim.g.neorex then
+		vim.defer_fn(function()
+			if vim.g.neorex_panes ~= nil then return end
+			vim.notify_once("rexide: this neorex is too old: picked files can't open in it. "
+				.. "Update to a release after 0.3.3, which sets vim.g.neorex_panes.", vim.log.levels.WARN)
+		end, M._panes_wait)
+	end
 	local group = vim.api.nvim_create_augroup("rexide", { clear = true })
 	local function reregister()
 		if state.pipe then register() end
@@ -290,6 +355,10 @@ function M.setup(opts)
 	-- Buffer names are shown relative to the working directory, so register
 	-- again when it changes.
 	vim.api.nvim_create_autocmd("DirChanged", { group = group, callback = reregister })
+	-- The picker's list of editors shows the current file.
+	vim.api.nvim_create_autocmd({ "BufEnter", "BufFilePost" }, { group = group, callback = function()
+		if current_file() ~= state.sent_file then reregister() end
+	end })
 	-- Register again when neorex's panes change.
 	vim.api.nvim_create_autocmd("User", { group = group, pattern = "NeorexPanesChanged", callback = reregister })
 	vim.api.nvim_create_autocmd("VimLeavePre", { group = group, callback = M.disconnect })

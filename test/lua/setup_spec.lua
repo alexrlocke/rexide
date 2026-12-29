@@ -45,3 +45,26 @@ test("setup: keys are bound to functions, so a client on another machine forward
 	_G.rex = nil
 	package.loaded["rexide.picker"] = nil
 end)
+
+test("setup: the editor is setup's, then the shell's $VISUAL or $EDITOR, then none", function()
+	local cases = {
+		{ name = "a command", opts = { editor = { "/opt/bin/neorex", "{path}" } }, want = "neorex", asks = 0 },
+		{ name = "a string", opts = { editor = "nvim -p" }, want = "nvim", runs = 'exec nvim -p "$@"', asks = 0 },
+		{ name = "from the shell, asked once", opts = {}, shell = "/usr/bin/emacs -nw\n", want = "emacs", asks = 1 },
+		{ name = "none: it isn't guessed", opts = {}, shell = "", want = nil, asks = 2 },
+	}
+	for _, tc in ipairs(cases) do
+		local _, pick = fakeRex()
+		local asks = 0
+		rex.exec.session = function() asks = asks + 1 return { ok = true, output = tc.shell } end
+		tc.opts.start, tc.opts.bind = false, false
+		pick.setup(tc.opts)
+		pick._editor()
+		local command, name = pick._editor()
+		eq(tc.want, name, tc.name)
+		if tc.runs then eq(tc.runs, command[3], tc.name) end
+		eq(tc.asks, asks, tc.name .. ": times the shell was asked")
+	end
+	_G.rex = nil
+	package.loaded["rexide.picker"] = nil
+end)

@@ -110,7 +110,24 @@ type boostCache struct {
 // A receiver registers with receiver.register. The server then calls it on the
 // same connection. It sends chosen items with receiver.deliver, and asks for
 // the lists that the receiver serves, such as buffers, with source.list.
+//
+// The parameters of a receiver.deliver call to the app are:
+//
+//   - block: the Rex block that the pick was made over. It is empty if the user
+//     chose this app from another block. The items then open in the app's
+//     current window.
+//   - verb: how to open the items. See Verbs.
+//   - items and root: the chosen items, and the directory that their relative
+//     paths start from.
+//   - expires: a Unix time in milliseconds. The app should ignore a call that it
+//     reads after this time, because the user has been told that it failed.
+//   - locate: if true, the app should return {block}, the Rex block where the
+//     items opened, so that the picker can move the focus there.
 type Receiver struct {
+	// ID identifies the receiver in receiver.list and receiver.deliver. The
+	// server assigns it, and keeps it when the app registers again on the same
+	// connection.
+	ID string `json:"id"`
 	// Kind identifies the app, such as "nvim", "vim" or "neorex".
 	Kind string `json:"kind"`
 	// Name is the name to show in the picker's footer, such as "Neovim".
@@ -129,6 +146,9 @@ type Receiver struct {
 	// Blocks holds the IDs of the Rex blocks that the app draws in.
 	Blocks []string `json:"blocks,omitempty"`
 	Cwd    string   `json:"cwd,omitempty"`
+	// File is the path of the file that the app is showing. It is optional, and
+	// helps the user to tell two editors apart.
+	File string `json:"file,omitempty"`
 	// Verbs holds the verbs that the app accepts in receiver.deliver: "edit",
 	// "split", "vsplit", "tab" and "qflist". If empty, it accepts any verb.
 	Verbs []string `json:"verbs,omitempty"`
@@ -377,9 +397,10 @@ func (s *Server) methods() []method {
 		{"picker.wait", "{id | token} → result: wait for a picker to close", s.pickerWait},
 		{"frecency.add", "{paths} → {}: record visits", s.frecencyAdd},
 		{"recent.list", "{max?} → {paths}", s.recentList},
-		{"receiver.register", "{kind, name, pids?, blocks, cwd, verbs?, kinds?, sources?} → {version}: an app takes picks for its blocks (again: replaces)", s.receiverRegister},
+		{"receiver.register", "{kind, name, pids?, blocks, cwd, file?, verbs?, kinds?, sources?} → {version}: an app takes picks for its blocks (again: replaces)", s.receiverRegister},
 		{"receiver.find", "{block?, pids?, verb?, kind?} → receiver or null: who takes a pick there", s.receiverFind},
-		{"receiver.deliver", "{block?, pids?, verb, kind?, items, root} → {delivered, kind, name}: hand items to the receiver there", s.receiverDeliver},
+		{"receiver.list", "{blocks, block?, pids?} → {receivers}: the receivers in blocks, except the one that takes a pick over block", s.receiverList},
+		{"receiver.deliver", "{id | block?, pids?, verb, kind?, items, root} → {delivered, kind, name, block?}: hand items to the receiver there, or to the one with id (block is where they opened)", s.receiverDeliver},
 	}
 }
 
@@ -417,7 +438,7 @@ func (s *Server) status(ctx context.Context, c *proto.Conn, raw json.RawMessage)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rs := []Receiver{}
-	for _, r := range s.receiverList() {
+	for _, r := range s.receiversLocked() {
 		rs = append(rs, *r)
 	}
 	rg, bat := s.Tools()
@@ -1093,8 +1114,15 @@ func (s *Server) receiverRegister(ctx context.Context, c *proto.Conn, raw json.R
 	r.Blocks = slices.DeleteFunc(r.Blocks, func(b string) bool { return b == "" })
 	r.conn = c
 	s.mu.Lock()
-	s.regs++
-	r.seq = s.regs
+	if old := s.receivers[c]; old != nil {
+		r.seq, r.ID = old.seq, old.ID
+	} else {
+		s.regs++
+		r.seq = s.regs
+		// Include the process ID, so that an ID from an earlier server never
+		// matches a receiver of this one.
+		r.ID = fmt.Sprintf("r%d-%d", os.Getpid(), r.seq)
+	}
 	s.receivers[c] = &r
 	s.mu.Unlock()
 	s.log.Info("receiver registered", "kind", r.Kind, "pids", r.PIDs, "blocks", r.Blocks, "verbs", r.Verbs, "sources", r.Sources)
@@ -1109,9 +1137,9 @@ func (r *Receiver) displayName() string {
 	return r.Kind
 }
 
-// receiverList returns the receivers in order of registration, oldest first.
+// receiversLocked returns the receivers in order of registration, oldest first.
 // The caller must hold s.mu.
-func (s *Server) receiverList() []*Receiver {
+func (s *Server) receiversLocked() []*Receiver {
 	out := make([]*Receiver, 0, len(s.receivers))
 	for _, r := range s.receivers {
 		out = append(out, r)
@@ -1126,7 +1154,7 @@ func (s *Server) receiverList() []*Receiver {
 func (s *Server) findReceiver(block string, pids []int, verb, kind string) *Receiver {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return route(s.receiverList(), block, pids, verb, kind)
+	return route(s.receiversLocked(), block, pids, verb, kind)
 }
 
 // route picks a receiver from rs, which is in order of registration. It
@@ -1189,9 +1217,53 @@ func (s *Server) receiverWait(def time.Duration) time.Duration {
 	return def
 }
 
+// receiverList returns the receivers that draw in any of the given blocks. It
+// leaves out the receiver that takes a pick made over block, because the pick
+// goes there by default.
+func (s *Server) receiverList(ctx context.Context, c *proto.Conn, raw json.RawMessage) (any, error) {
+	p, err := proto.Decode[struct {
+		Blocks []string `json:"blocks"`
+		Block  string   `json:"block"`
+		PIDs   PIDs     `json:"pids"`
+	}](raw)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	receivers := s.receiversLocked()
+	current := route(receivers, p.Block, p.PIDs, "", "")
+	others := []*Receiver{}
+	for _, r := range receivers {
+		if r != current && slices.ContainsFunc(r.Blocks, func(b string) bool { return slices.Contains(p.Blocks, b) }) {
+			others = append(others, r)
+		}
+	}
+	return map[string]any{"receivers": others}, nil
+}
+
+// receiverByID returns the receiver with the given ID, or nil if it has
+// disconnected.
+func (s *Server) receiverByID(id string) *Receiver {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.receivers {
+		if r.ID == id {
+			return r
+		}
+	}
+	return nil
+}
+
+// receiverDeliver hands items to the receiver with the given ID, or to the one
+// that takes a pick made over the given block. If there is no such receiver, it
+// reports that nothing was delivered. It returns an error if the receiver is
+// suspended, fails or doesn't answer in time.
 func (s *Server) receiverDeliver(ctx context.Context, c *proto.Conn, raw json.RawMessage) (any, error) {
 	p, err := proto.Decode[struct {
 		receiverQuery
+		// ID selects a receiver directly. Block and PIDs are then ignored.
+		ID    string            `json:"id"`
 		Items []json.RawMessage `json:"items"`
 		Root  string            `json:"root"`
 	}](raw)
@@ -1201,28 +1273,62 @@ func (s *Server) receiverDeliver(ctx context.Context, c *proto.Conn, raw json.Ra
 	if p.Verb == "" {
 		return nil, proto.Errorf(proto.CodeBadParams, "receiver.deliver needs a verb")
 	}
-	r := s.findReceiver(p.Block, p.PIDs, p.Verb, p.Kind)
+	var r *Receiver
+	if p.ID == "" {
+		r = s.findReceiver(p.Block, p.PIDs, p.Verb, p.Kind)
+	} else if r = s.receiverByID(p.ID); r != nil && anySuspended(r.PIDs) {
+		// Neovim still answers calls while its terminal UI is suspended, but
+		// the user wouldn't see the file open.
+		return nil, proto.Errorf(proto.CodeUnavailable, "%s is suspended", r.displayName())
+	}
 	if r == nil {
 		return map[string]any{"delivered": false}, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, s.receiverWait(deliverTimeout))
+	timeout := s.receiverWait(deliverTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	// Include the block, so that an app with several windows can tell which
-	// one the pick was for.
-	params := map[string]any{"block": p.Block, "verb": p.Verb, "items": p.Items, "root": p.Root}
-	if err := r.conn.Call(ctx, "receiver.deliver", params, nil); err != nil {
+	// These parameters are documented on Receiver.
+	params := map[string]any{
+		"block": p.Block, "verb": p.Verb, "items": p.Items, "root": p.Root,
+		"expires": time.Now().Add(timeout).UnixMilli(), "locate": p.ID != "",
+	}
+	var reply struct {
+		Block string `json:"block"`
+	}
+	// If the app has stopped reading, Call can block on a full socket buffer
+	// and miss the deadline. Run it in a goroutine so that this method returns
+	// in time.
+	done := make(chan error, 1)
+	go func() { done <- r.conn.Call(ctx, "receiver.deliver", params, &reply) }()
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, proto.Errorf(proto.CodeUnavailable, "%s isn't responding", r.displayName())
+		}
 		var pe *proto.Error
-		if errors.As(err, &pe) || errors.Is(err, context.DeadlineExceeded) {
-			// The receiver is still connected, but it failed or did not
-			// answer.
-			return nil, proto.Errorf(proto.CodeUnavailable, "%s: %v", r.displayName(), err)
+		if errors.As(err, &pe) {
+			// The receiver is still connected, but it failed.
+			return nil, proto.Errorf(proto.CodeUnavailable, "%s: %s", r.displayName(), pe.Message)
 		}
 		// The receiver has disconnected. Remove it, and report that nothing
 		// was delivered so that the adapter can act instead.
 		s.forget(r)
 		return map[string]any{"delivered": false}, nil
 	}
-	return map[string]any{"delivered": true, "kind": r.Kind, "name": r.displayName()}, nil
+	result := map[string]any{"delivered": true, "kind": r.Kind, "name": r.displayName()}
+	if p.ID != "" {
+		// Fall back to the app's first block if it didn't say where the items
+		// opened.
+		if reply.Block == "" && len(r.Blocks) > 0 {
+			reply.Block = r.Blocks[0]
+		}
+		result["block"] = reply.Block
+	}
+	return result, nil
 }
 
 // forget removes r, whose connection has closed.
@@ -1254,7 +1360,7 @@ type listed struct {
 func (s *Server) sourceList(ctx context.Context, o Origin, name string) ([]picker.Item, string) {
 	s.mu.Lock()
 	var r *Receiver
-	for _, x := range s.receiverList() {
+	for _, x := range s.receiversLocked() {
 		if slices.Contains(x.Sources, name) {
 			if got := route([]*Receiver{x}, o.Block, o.PIDs, "", ""); got != nil {
 				r = got

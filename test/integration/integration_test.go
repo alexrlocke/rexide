@@ -106,8 +106,9 @@ func write(t *testing.T, path, data string) {
 }
 
 // start runs a new Rex server with a config that loads the Lua files of this
-// checkout. The server and its directory are removed after the test.
-func start(t *testing.T) *env {
+// checkout. The server and its directory are removed after the test. Each
+// extra option is a Lua table field to pass to setup, such as "hidden = true".
+func start(t *testing.T, extraOptions ...string) *env {
 	t.Helper()
 	if !*integration {
 		t.Skip("end-to-end: run with -integration")
@@ -139,8 +140,8 @@ func start(t *testing.T) *env {
 	}
 	write(t, filepath.Join(d, "init.lua"), fmt.Sprintf(`local lua = %q
 package.path = lua .. "/?.lua;" .. lua .. "/?/init.lua;" .. package.path
-require("rexide.picker").setup({ bin = %q, bind = false, layouts = { "default", "vertical", "ivy_split" }, keys = { ["ctrl+l"] = "cycle_layout" } })
-`, lua, e.bin))
+require("rexide.picker").setup({ bin = %q, bind = false, layouts = { "default", "vertical", "ivy_split" }, keys = { ["ctrl+l"] = "cycle_layout" }, %s })
+`, lua, e.bin, strings.Join(extraOptions, ", ")))
 
 	cmd := exec.Command(e.rex, "server", "run", "--listen", "unix://"+e.sock, "--state-dir", filepath.Join(d, "state"),
 		"--config", filepath.Join(d, "init.lua"), "--restore=false")

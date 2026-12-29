@@ -79,6 +79,27 @@ test("receiver.deliver opens items at their line", function()
 	end
 end)
 
+test("without a block, it opens in the current window, and says where that is", function()
+	local id = sync("receiver.find", { block = "block:test" }).id
+	local r, err = sync("receiver.deliver", { id = id, verb = "edit", kind = "file", items = { { abspath = dir .. "/work/a.txt", line = 2 } } })
+	eq(true, r and r.delivered, "delivered (" .. tostring(err) .. ")")
+	eq("block:test", r.block, "block")
+	eq("a.txt", vim.fn.expand("%:t"), "file")
+end)
+
+test("it tells the server its current file", function()
+	local function file()
+		return vim.wait(2000, function()
+			local r = sync("receiver.find", { block = "block:test" })
+			return r.file == vim.api.nvim_buf_get_name(0)
+		end, 10)
+	end
+	vim.cmd("edit " .. vim.fn.fnameescape(dir .. "/work/sub/b.txt"))
+	eq(true, file(), "after :edit")
+	vim.cmd("edit " .. vim.fn.fnameescape(dir .. "/work/a.txt"))
+	eq(true, file(), "after another")
+end)
+
 test("receiver.deliver qflist fills the quickfix list", function()
 	sync("receiver.deliver", { pids = { pid }, verb = "qflist", kind = "match", items = {
 		{ abspath = dir .. "/work/a.txt", line = 1, text = "one" },
@@ -200,6 +221,19 @@ test("neorex: over a pane whose window is gone, it opens in the current one", fu
 	eq(right, vim.api.nvim_get_current_win(), "window")
 end)
 
+test("neorex: it answers with the pane of a new split, once neorex has made it", function()
+	local id = find("block:left", registered_here).id
+	-- neorex publishes the new window's pane a little later.
+	vim.api.nvim_create_autocmd("WinNew", { once = true, callback = function()
+		vim.defer_fn(function()
+			publish({ { block = "block:left", win = left }, { block = "block:right", win = right }, { block = "block:new", win = vim.api.nvim_get_current_win() } })
+		end, 50)
+	end })
+	local r = sync("receiver.deliver", { id = id, verb = "vsplit", kind = "file", items = { { abspath = b } } })
+	eq("block:new", r and r.block, "block")
+	vim.api.nvim_win_close(0, true)
+end)
+
 test("neorex: with the last pane gone, it takes nothing", function()
 	publish({})
 	find("block:left", function(r) return not registered_here(r) end)
@@ -227,12 +261,20 @@ fake.srv:listen(8, function()
 		fake.said = fake.said .. data
 	end)
 end)
--- ask calls the plugin as the server would, and waits for its answer.
+-- ask calls the plugin as the server would, and waits for its answer. It skips
+-- the plugin's own calls, which register it again.
 local function ask(method, params)
 	fake.said = ""
 	fake.client:write(vim.json.encode({ v = 1, id = 1, method = method, params = params }) .. "\n")
-	assert(vim.wait(3000, function() return fake.said:find("\n", 1, true) end, 5), method .. " never answered")
-	return vim.json.decode(fake.said)
+	local answer
+	assert(vim.wait(3000, function()
+		for line in fake.said:gmatch("([^\n]*)\n") do
+			local m = vim.json.decode(line)
+			if not m.method then answer = m end
+		end
+		return answer
+	end, 5), method .. " never answered")
+	return answer
 end
 
 test("two calls close together share one connection", function()
@@ -269,6 +311,32 @@ test("neorex: buffers puts the block's own first, at its window's line", functio
 		local first = ask("source.list", { name = "buffers", block = block }).result.items[1]
 		eq(want, { first.name, first.line }, block)
 	end
+end)
+
+test("receiver.deliver: a relative path with no root", function()
+	vim.cmd("cd " .. vim.fn.fnameescape(dir .. "/work"))
+	local r = ask("receiver.deliver", { verb = "edit", items = { { path = "a.txt" } } })
+	eq(nil, r.error, "error")
+	eq("a.txt", vim.fn.expand("%:t"), "file")
+end)
+
+test("receiver.deliver: a call that has expired does nothing", function()
+	vim.cmd("edit " .. vim.fn.fnameescape(b))
+	local r = ask("receiver.deliver", { verb = "edit", items = { { abspath = a } }, expires = (os.time() - 5) * 1000 })
+	eq("internal", r.error and r.error.code)
+	eq("b.txt", vim.fn.expand("%:t"), "file")
+end)
+
+test("neorex: one that never publishes its panes is too old, and says so", function()
+	local said = 0
+	vim.notify_once = function() said = said + 1 end
+	rexide._panes_wait = 20
+	for _, panes in ipairs({ false, {} }) do
+		vim.g.neorex_panes = panes or nil
+		rexide.setup({ socket = fake.sock })
+		vim.wait(100)
+	end
+	eq(1, said, "messages")
 end)
 
 rexide.disconnect()

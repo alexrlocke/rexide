@@ -12,12 +12,13 @@
 -- rexide_resume opens the last picker again, and rexide_pick opens the source
 -- named in its source argument.
 --
--- See the README and docs/configure.md for the options.
+-- See docs/configure.md and docs/editors.md for the options.
 
 local layout = require("rexide.picker.layout")
 local adapters = require("rexide.picker.adapters")
 local keymod = require("rexide.picker.keys")
 local channel = require("rexide.picker.channel")
+local focus = require("rexide.picker.focus")
 
 local M = {}
 
@@ -196,7 +197,8 @@ end
 M._find_block = find_block
 
 function M.origin(ctx)
-	local o = { block = ctx.block_id, session = ctx.session_id }
+	-- client is the app that opened the picker.
+	local o = { block = ctx.block_id, session = ctx.session_id, client = ctx.client_id }
 	if not ctx.block_id then return o end
 	local ok, p = pcall(function() return rex.block(ctx.block_id):process({}) end)
 	if ok and type(p) == "table" then
@@ -345,7 +347,7 @@ end
 -- with open = true.
 function M.relayout(ctx, args)
 	local name = args.layout
-	local octx = { session_id = args.session_id, block_id = args.block }
+	local octx = { session_id = args.session_id, block_id = args.block, client_id = args.client }
 	local okv, view = pcall(rex.call, "session.view", { session_id = octx.session_id })
 	if not okv then view = nil end
 	local cols, rows = window(octx, view)
@@ -389,6 +391,118 @@ local function receive(origin, items, verb, kind, root)
 	if res and res.delivered then return res.name or res.kind or "app" end
 end
 
+-- A target is where a pick opens, if not in the app under the picker. It is a
+-- new editor or a running one. The user chooses it with cycle_target.
+
+-- The kinds of receiver that can be the target of a pick made elsewhere.
+local target_kinds = { nvim = true, neorex = true }
+
+local no_editor = "no editor: set $VISUAL, or editor in setup"
+
+-- _editor() returns the command template of the new editor and its name, or nil
+-- if no editor is set. It uses the editor option, then $VISUAL, then $EDITOR.
+--
+-- Rex's server often runs without the variables that the user's shell sets, so
+-- _editor asks the shell for them and remembers the answer.
+function M._editor()
+	local e = state.opts.editor or state.shell_editor
+	if type(e) == "table" then return e, adapters.basename(e[1]) end
+	if not e then
+		local r = rex.exec.session({ "sh", "-c", 'printf %s "${VISUAL:-$EDITOR}"' }, { interactive = true, timeout = 5 })
+		e = r and r.ok and r.output:match("%S[^\n]*")
+		if not e then return nil end
+		state.shell_editor = e
+	end
+	-- The string may have arguments and quotes, so let a shell run it. Most
+	-- terminal editors accept a line as +N.
+	return { "sh", "-c", "exec " .. e .. ' "$@"', "sh", "+{line}", "{path}" }, adapters.basename(e:match("%S+"))
+end
+
+-- running_editors(origin) returns the editors in the origin's session, except
+-- the one under the picker. Each is { id, name, title, cwd, file }.
+local function running_editors(origin)
+	local out, blocks = {}, {}
+	local view = rex.call("session.view", { session_id = origin.session })
+	for _, w in ipairs(view and view.windows or {}) do
+		for _, l in ipairs(w.layers or {}) do
+			for _, b in ipairs(l.blocks or {}) do blocks[#blocks + 1] = b.block_id end
+		end
+	end
+	local s = server()
+	if not s then return out end
+	local res, err = s:call("receiver.list", { blocks = blocks, block = origin.block, pids = origin.pids })
+	if err then log("receiver.list:", err) end
+	for _, r in ipairs(res and res.receivers or {}) do
+		if target_kinds[r.kind] then
+			local title = r.name .. " (" .. adapters.basename(r.cwd) .. ")"
+			out[#out + 1] = { id = r.id, name = r.name, title = title, cwd = r.cwd, file = r.file }
+		end
+	end
+	return out
+end
+
+-- targets(origin) returns the targets for a picker over origin:
+--
+--   new         { name } of the new editor, or nil if no editor is set
+--   no_editor   the message to show if new is nil
+--   running     the list from running_editors
+local function targets(origin)
+	local editor, name = M._editor()
+	return { new = editor and { name = name }, no_editor = no_editor, running = running_editors(origin) }
+end
+
+-- open_new opens the items in a new editor, in a pane beside the origin or in a
+-- new tab. It returns a result for the picker, as M.deliver does.
+local function open_new(origin, items, verb)
+	local editor, name = M._editor()
+	if not editor then return { notice = no_editor, keep = true } end
+	if verb == "qflist" then return { notice = "a new editor takes no quickfix list", keep = true } end
+	local pane = { block = {
+		flavor = "com.superlogical.terminal.shell", label = name,
+		options = {
+			command = adapters.editor_command(editor, items), cwd = origin.cwd,
+			-- If the editor fails within this time, Rex keeps the pane open
+			-- so that the user can read the error. The default is too short
+			-- for a shell that starts slowly.
+			exit = { quick_exit_threshold_ms = 1000 },
+		},
+	} }
+	local res, err
+	if verb == "tab" then
+		res, err = rex.call("session.new_window", { session_id = origin.session, focus = true, window_label = name, layout = pane })
+	else
+		res, err = rex.call("session.new_split", {
+			session_id = origin.session, anchor_id = origin.block, focus = true, layout = pane,
+			direction = verb == "split" and "vertical" or "horizontal", side = "after",
+		})
+	end
+	if not res then return { notice = "can't open " .. name .. ": " .. tostring(err), keep = true } end
+	-- Let the app that shows the session set the size, as for the picker.
+	rex.call("session.disown_block", { session_id = origin.session, block_ids = res.block_ids })
+	if verb == "tab" then focus.block(origin.session, res.block_ids[1], origin.client) end
+	-- When a split closes, Rex returns the focus to the origin. It doesn't do
+	-- that for a tab, so tell the picker about the tab.
+	return { tab = res.window_id }
+end
+
+-- open_running opens the items in the running editor `target`, and moves the
+-- focus to it. It returns a result for the picker, as M.deliver does.
+local function open_running(origin, items, verb, target, root)
+	local s, serr = server()
+	if not s then return { notice = tostring(serr), keep = true } end
+	local res, err = s:call("receiver.deliver", { id = target.id, verb = verb, kind = items[1].kind or "file", items = items, root = root })
+	if err then
+		-- If Vim raised the error, show only its own message, such as "E37: No
+		-- write since last change". Name the editor as the footer does.
+		local vim_error = err:match("E%d+: [^\n]*")
+		local msg = vim_error and target.title .. ": " .. vim_error or err:gsub("^%w+: " .. target.name, target.title)
+		return { notice = msg, keep = true }
+	end
+	if not res or not res.delivered then return { notice = target.title .. " has closed", keep = true } end
+	focus.block(origin.session, res.block, origin.client)
+	return {}
+end
+
 -- open_items opens files with Rex itself, next to the origin.
 local function open_items(ctx, origin, items)
 	local list = {}
@@ -401,20 +515,28 @@ local function open_items(ctx, origin, items)
 	return ok
 end
 
--- deliver(ctx, args) runs an action on the chosen items. It uses the first of
--- these that applies:
+-- deliver(ctx, args) runs an action on the chosen items. If the user chose a
+-- target and the action opens items, they open in that target. Otherwise it uses
+-- the first of these that applies:
 --
 --   1. The source's own action or confirm function.
 --   2. The app registered for the block, if it accepts the action's verb.
 --   3. The adapter that matches the process in the block.
 --   4. The default adapter.
+--
+-- args.target is an editor from running_editors, or { new = true } for a new
+-- one. The result is a table with these optional fields:
+--
+--   notice      a message for the user
+--   keep        true to keep the picker open
+--   tab         the ID of the tab that a new editor opened in
 function M.deliver(ctx, args)
 	local items = args.items or {}
 	local src = args.source and pcall(M.resolve, args.source) and M.resolve(args.source) or {}
 	local before = args.origin or {}
 	if args.print then return {} end
 	-- The app in the block may have changed since the picker opened.
-	local origin = M.origin({ block_id = before.block, session_id = before.session })
+	local origin = M.origin({ block_id = before.block, session_id = before.session, client_id = before.client })
 	for k, v in pairs(before) do if origin[k] == nil then origin[k] = v end end
 	local adapter = adapters.find(origin, state.adapters) or {}
 	local notice
@@ -423,6 +545,15 @@ function M.deliver(ctx, args)
 	end
 	local action = args.action or "confirm"
 	local kind = items[1] and items[1].kind or "item"
+
+	if args.target and M.verbs[action] then
+		local root = args.root or origin.cwd
+		for _, it in ipairs(items) do
+			it.abspath = it.abspath or (it.path:match("^/") and it.path or root .. "/" .. it.path)
+		end
+		if args.target.id then return open_running(origin, items, M.verbs[action], args.target, root) end
+		return open_new(origin, items, M.verbs[action])
+	end
 
 	local fn = (src.actions or {})[action] or state.actions[action]
 	if fn then
@@ -462,7 +593,7 @@ function M.deliver(ctx, args)
 	local who = adapter.title or adapter.name
 	if adapter.editor and (sink == "insert" or sink == "submit") then
 		-- An editor would treat the text as commands, so never type into one.
-		return { notice = "not typed into " .. who .. ": Enter opens files there" }
+		return { notice = "not typed into " .. who .. (adapter.plugin ~= false and ": Enter opens files there" or "") }
 	end
 	if sink == "run" then
 		value(items, origin)
@@ -474,6 +605,7 @@ function M.deliver(ctx, args)
 		if adapter.editor then
 			-- Do not type into the editor or open the file somewhere
 			-- unexpected.
+			if adapter.plugin == false then return { notice = "rexide has no plugin for " .. who } end
 			return { notice = who .. " here isn't registered: load rexide's editor plugin" }
 		end
 		if not open_items(ctx, origin, items) then
@@ -569,7 +701,10 @@ end
 --   formatters  { file = { filename_first, truncate, icons } }
 --   hidden, ignored, follow
 --               whether each of these toggles starts on
---   keys        { ["ctrl+y"] = "insert_plain", ["ctrl+t"] = false, ... }
+--   editor      the command for a new editor, which Ctrl+Y offers. It is a list
+--               such as { "neorex", "+{line}", "{path}" }, or a string to run
+--               as "EDITOR +LINE FILE..." (default: $VISUAL, then $EDITOR)
+--   keys        { ["ctrl+e"] = "insert_plain", ["ctrl+t"] = false, ... }
 --   sources     { name = options }, as for source()
 --   adapters    { name = options }, as for adapter()
 --   bind        { files = "ctrl+alt+f", ... }, or false for no keys
@@ -600,6 +735,13 @@ function M.setup(opts)
 		description = "Used by the picker block: act on chosen items for the app they were picked in.",
 		category = "Picker",
 		run = function(ctx, args) return M.deliver(ctx, args or {}) end,
+	})
+	rex.action({
+		name = "rexide_picker_targets",
+		title = "Picker: targets (internal)",
+		description = "Used by the picker block: list the editors that a pick can open in.",
+		category = "Picker",
+		run = function(ctx, args) return targets(args.origin) end,
 	})
 	rex.action({
 		name = "rexide_pick",

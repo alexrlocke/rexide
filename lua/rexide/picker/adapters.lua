@@ -11,6 +11,10 @@
 --     chunk = 800,                       -- paste at most this many bytes at a time
 --   }
 --
+-- Set editor = true for an editor, so that rexide never types into it. Also set
+-- plugin = false if rexide has no plugin for that editor. The picker then tells
+-- the user that it can't open files there.
+--
 -- An action looks up its entry by item kind. It uses enter[kind] if there is
 -- one, and enter.any otherwise. Each entry has one sink, which says what to do
 -- with the text: insert, submit, open, run or print. The join, prefix and
@@ -52,6 +56,10 @@ M.builtins = {
 		enter = { file = { insert = "{relpath|sh} " }, match = { insert = "{relpath|sh} " }, range = { insert = "{relpath|sh} " }, item = { insert = "{text} " } } },
 	{ name = "nvim", title = "Neovim", editor = true, match = { name = { "nvim", "neorex" } }, enter = { any = { open = true } } },
 	{ name = "vim", title = "Vim", editor = true, match = { name = { "vim", "vi" } }, enter = { any = { open = true } } },
+	-- Emacs has many names, such as emacs-30.1, emacs-nox and .emacs-wrapped.
+	{ name = "emacs", title = "Emacs", editor = true, plugin = false,
+		match = function(o) return o.name:lower():match("^%.?emacs") end,
+		enter = { any = { open = true } } },
 	{ name = "ssh", match = { name = { "ssh", "mosh-client", "et" } },
 		enter = { file = { insert = "{relpath}" }, item = { insert = "{text}" } } },
 	{ name = "tmux", match = { name = "tmux" },
@@ -266,6 +274,29 @@ function M.render(t, item, origin)
 	end))
 end
 
+-- editor_command(template, items) returns the command that opens items in a new
+-- editor. The template is a list of arguments, which are filled in from the
+-- first item. An argument is left out if the item has no value for one of its
+-- fields, such as {line}. The paths of the other items follow {path}, without
+-- duplicates.
+function M.editor_command(template, items)
+	local first = setmetatable({ path = items[1].abspath }, { __index = items[1] })
+	local vars, seen, out = M.vars(first), {}, {}
+	for _, arg in ipairs(template) do
+		local missing = false
+		for name in arg:gmatch("{([%w_]+)") do missing = missing or vars[name] == "" end
+		if not missing then out[#out + 1] = M.render(arg, first) end
+		if arg:find("{path", 1, true) then
+			seen[first.path] = true
+			for _, it in ipairs(items) do
+				if not seen[it.abspath] then out[#out + 1] = it.abspath end
+				seen[it.abspath] = true
+			end
+		end
+	end
+	return out
+end
+
 local sinks = { "insert", "submit", "open", "run", "print" }
 M.sinks = sinks
 
@@ -327,7 +358,10 @@ function M.describe(p, kind)
 	if not e then return "" end
 	local s, v = M.sink(e)
 	local who = p and (p.title or p.name) or "?"
-	if s == "open" then return "open → " .. who end
+	if s == "open" then
+		if p and p.plugin == false then return "nothing: no plugin for " .. who end
+		return "open → " .. who
+	end
 	if s == "run" then return "run → " .. who end
 	if s == "print" then return "print" end
 	if type(v) == "function" then return s .. " → " .. who end
