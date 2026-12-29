@@ -77,11 +77,11 @@ the search case-sensitive.
 
 ### With editors
 
-Picking a file while using an editor will open it in the current buffer, needs
-the plugin installed [set up the plugin](docs/editors.md#set-up-the-plugins).
+Picking a file over an editor opens it in the current window. This needs the
+[editor plugin](docs/editors.md#set-up-the-plugins).
 
-For any other app, press Ctrl+Y to cycles through options for opening in an 
-editor. See [docs/editors.md](docs/editors.md).
+For any other app, press Ctrl+Y to cycle through the options for opening it in
+an editor. See [docs/editors.md](docs/editors.md).
 
 ### From scripts and agents
 
