@@ -1,11 +1,13 @@
-# Using rexide with editors
+# Using rexide with editors and coding agents
 
-rexide works with editors in two ways:
+rexide can send the files you pick to an editor or a coding agent:
 
 - [Pick over an editor](#set-up-the-plugins), and the file opens in it. This
   needs a plugin.
-- [Press Ctrl+Y](#open-in-an-editor) while picking over another app, such as
-  Claude Code or a shell, to open the file in an editor instead.
+- [Open the file in an editor](#open-in-an-editor) while picking over another app,
+  such as Claude Code or a shell.
+- [Send the file to a coding agent](#send-to-a-coding-agent) while picking over
+  another app, such as a shell or an editor.
 
 ## Set up the plugins
 
@@ -56,6 +58,8 @@ footer shows what Enter will do:
 This works for files and grep matches. The picker goes back to the default each
 time you open it. `rexide pick` always prints the choice, so you can't change
 where it goes.
+
+After the editors, Ctrl+Y offers any [coding agents](#send-to-a-coding-agent).
 
 If the editor is in another tab, rexide asks the Rex app to show that tab. The
 app only allows this when its Remote Control setting is on.
@@ -117,3 +121,80 @@ them, run `rex config reload`.
 
 If the editor fails within a second of starting, its pane stays open so that you
 can read the error.
+
+## Send to a coding agent
+
+You can send files to a coding agent, such as Claude Code or codex, without leaving
+the app you are in. Press Ctrl+Y until the footer shows the agent, and then press
+Enter:
+
+| Footer | What Enter does |
+| --- | --- |
+| `@path → Claude Code (rexide)` | adds the path to the prompt of the agent running in the `rexide` folder |
+| `send → running agent (3)…` | lists the three running agents, so you can choose one |
+| `@path → new Claude Code` | starts a new agent with the path in its prompt |
+
+rexide only fills in the prompt, so you can finish writing it before you send it. To
+send it to a running agent straight away, use [`submit`](configure.md#choose-what-enter-does)
+in its adapter.
+
+The [adapter](configure.md#adapters) for the agent sets the form of the path. For
+example, Claude Code gets `@main.go`, or `@main.go#L12` for a grep match. The path is
+relative to the agent's working directory.
+
+### In a running agent
+
+rexide offers the agents that are running in the same Rex session, except the one
+under the picker. They don't need a plugin.
+
+When you press Enter, the focus moves to the agent. Ctrl+S, Ctrl+V and Ctrl+T do the
+same as Enter. As with editors, the Rex app shows an agent in another tab only if its
+Remote Control setting is on.
+
+If several agents are running, the list shows the folder of each one and the title of
+its terminal. Claude Code sets the title to its current task, which helps you to tell
+two agents apart.
+
+An agent may be waiting for an answer from you, such as a permission. If it reports
+this to Rex, as Claude Code does, the picker shows a message and stays open. If it
+doesn't, it may take the path as your answer.
+
+rexide knows Claude Code, codex, gemini, aider, opencode, amp, cursor-agent, crush,
+goose and qwen. To add another one, write an
+[adapter](configure.md#adapters-for-coding-agents) for it.
+
+### In a new agent
+
+rexide offers a new agent only if you set the [`agent` option](#the-agent-option).
+
+The key you press decides where the agent opens:
+
+| Key | Opens the agent |
+| --- | --- |
+| Enter, Ctrl+V | to the right |
+| Ctrl+S | below |
+| Ctrl+T | in a new tab |
+
+The agent starts in the working directory of the pane you came from. If you select
+several files, they all go in the same prompt. When you quit the agent, its pane
+closes and you return to where you were.
+
+## The agent option
+
+The `agent` option sets the command for a new agent. It is a list with the program
+and its arguments:
+
+```lua
+require("rexide.picker").setup({
+  agent = { "claude", "--prefill", "{prompt}" },
+})
+```
+
+rexide replaces `{prompt}` with the files you picked. Always include it, because the
+agent starts with an empty prompt without it. The other
+[template fields](configure.md#templates) don't work here.
+
+The command must fill in the prompt without sending it. For Claude Code, use
+`--prefill` as above, which works in version 2.1.358. Don't pass the prompt as a plain
+argument, as in `claude "{prompt}"`, because Claude Code then sends it straight away.
+For other agents, check which options they have.

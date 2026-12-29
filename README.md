@@ -55,7 +55,7 @@ In the picker, `?` (with an empty query) lists every key. The main ones:
 | Ctrl+A | select every match |
 | Ctrl+S, Ctrl+V, Ctrl+T | open in a split, a vertical split, a tab (editors) |
 | Ctrl+Q | quickfix list (editors), or insert every match |
-| Ctrl+Y | change where Enter opens: here, a new editor or a running one |
+| Ctrl+Y | change where Enter sends the file: the app here, an editor or a coding agent |
 | Ctrl+G | live grep ⇄ filter the matches |
 | Ctrl+., Ctrl+X, Ctrl+R | hidden files, ignored files, regex |
 | Ctrl+O | show or hide the preview |
@@ -70,13 +70,14 @@ Search syntax is fzf's: `foo bar` (both), `'exact`, `^prefix`, `suffix$`,
 `!not`, `a | b`. Lower case matches either case; an upper-case letter makes
 the search case-sensitive.
 
-### With editors
+### With editors and coding agents
 
 Picking a file over an editor opens it in the current window. This needs the
 [editor plugin](docs/editors.md#set-up-the-plugins).
 
-For any other app, press Ctrl+Y to cycle through the options for opening it in
-an editor. See [docs/editors.md](docs/editors.md).
+From any other app, press Ctrl+Y to open the file in an editor or send it to a
+coding agent, such as Claude Code. Each press moves to the next option, and the
+footer shows what Enter will do. See [docs/editors.md](docs/editors.md).
 
 ### From scripts and agents
 
@@ -111,6 +112,7 @@ require("rexide.picker").setup({
   layout = { input = "bottom", preview = "right" }, -- where the input and the preview go
   hidden = true,                                -- list dot files
   editor = { "neorex", "+{line}", "{path}" },   -- the new editor that Ctrl+Y offers
+  agent = { "claude", "--prefill", "{prompt}" }, -- the new agent that Ctrl+Y offers
   bind = { files = "ctrl+p", grep = "ctrl+/" }, -- the keys that open pickers
 })
 ```

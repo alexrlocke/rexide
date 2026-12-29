@@ -11,7 +11,7 @@ import (
 )
 
 // The tests in this file press ctrl+y in the picker, which changes where a pick
-// opens.
+// goes.
 
 // terminalFlavor is the flavor of Rex's terminal blocks.
 const terminalFlavor = "com.superlogical.terminal.shell"
@@ -271,7 +271,7 @@ func TestRunningEditor(t *testing.T) {
 		e.waitFor(t, picker, "new my-editor")
 		e.r(t, "send-key", "-b", picker, "ctrl+y")
 		e.waitWithout(t, picker, "new my-editor")
-		if s := e.screen(t, picker); strings.Contains(s, "(work)") {
+		if s := e.screen(t, picker); strings.Contains(s, "Neovim (work)") {
 			t.Fatalf("it offers the editor under the picker:\n%s", s)
 		}
 		e.r(t, "send-key", "-b", picker, "escape")
@@ -336,6 +336,251 @@ func TestRunningEditor(t *testing.T) {
 		e.r(t, "send", "-b", shell, "fg\r")
 		waitFile(t, sock, "a.txt")
 	})
+}
+
+// startAgent starts a fake agent in a new tab, and returns the ID of its block.
+// The name is one of fakeAgentNames. It waits until the agent has set the title
+// of the terminal.
+func (e *env) startAgent(t *testing.T, session, dir, name, title string) string {
+	t.Helper()
+	block := e.newTab(t, session, dir, filepath.Join(e.fake, name), title)
+	e.waitTitle(t, block, title)
+	return block
+}
+
+// waitTitle waits until the terminal in block has the given title.
+func (e *env) waitTitle(t *testing.T, block, want string) {
+	t.Helper()
+	deadline := time.Now().Add(wait)
+	for {
+		got := e.r(t, "block", "call", "-b", block, "title")
+		if strings.Contains(got, want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the title is %s, want %q", got, want)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// TestRunningAgent sends picks from a shell to a coding agent that is already
+// running in another tab.
+func TestRunningAgent(t *testing.T) {
+	e := start(t, `editor = { "my-editor", "{path}" }`)
+	type agent struct{ name, dir, title string }
+	claude := agent{name: "claude", dir: "docs", title: "Fix the parser"}
+	codex := agent{name: "codex", dir: ".", title: "Write the docs"}
+
+	cases := []struct {
+		name   string
+		agents []agent
+		action string
+		query  string
+		row    string
+		// hint is the footer once the target is a running agent.
+		hint string
+		key  string
+		// choose is what to type in the list of agents, or "" if there is no
+		// list. The list must show the title of every agent.
+		choose string
+		// wantAgent is the index of the agent that gets the text in want.
+		wantAgent int
+		want      string
+	}{
+		{name: "a file, relative to the agent", agents: []agent{claude}, action: "rexide_files", query: "btxt", row: "b.txt",
+			hint: "@path → Claude Code (docs)", key: "enter", want: "@../b.txt"},
+		{name: "a grep match, at its line", agents: []agent{claude}, action: "rexide_grep", query: "line two", row: "docs/My Notes.md",
+			hint: "@path#L1 → Claude Code (docs)", key: "enter", want: `@"My Notes.md#L2"`},
+		{name: "ctrl+s: the same as Enter", agents: []agent{claude}, action: "rexide_files", query: "btxt", row: "b.txt",
+			hint: "@path → Claude Code (docs)", key: "ctrl+s", want: "@../b.txt"},
+		{name: "several agents: it asks which", agents: []agent{claude, codex}, action: "rexide_files", query: "btxt", row: "b.txt",
+			hint: "send → running agent (2)…", key: "enter", choose: "codex", wantAgent: 1, want: "b.txt"},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			session, origin := e.session(t, fmt.Sprintf("agent%d", i), "/bin/bash", "--norc", "--noprofile")
+			before := e.waitFor(t, origin, "$")
+			var blocks []string
+			for _, a := range tc.agents {
+				blocks = append(blocks, e.startAgent(t, session, filepath.Join(e.work, a.dir), a.name, a.title))
+			}
+			e.r(t, "focus", origin)
+
+			picker := e.openPicker(t, origin, tc.action, nil)
+			e.typeQuery(t, picker, tc.query, tc.row)
+			e.r(t, "send-key", "-b", picker, "ctrl+y", "ctrl+y")
+			e.waitFor(t, picker, tc.hint)
+			e.r(t, "send-key", "-b", picker, tc.key)
+			if tc.choose != "" {
+				e.waitFor(t, picker, "send → this agent")
+				for _, a := range tc.agents {
+					e.waitFor(t, picker, a.title)
+				}
+				e.typeRaw(t, picker, tc.choose)
+				e.waitCurrentRow(t, picker, tc.choose)
+				e.r(t, "send-key", "-b", picker, "enter")
+			}
+			e.gone(t, session, picker)
+
+			e.waitFor(t, blocks[tc.wantAgent], tc.want)
+			e.waitFocus(t, session, blocks[tc.wantAgent])
+			for j, b := range blocks {
+				if s := e.screen(t, b); j != tc.wantAgent && strings.TrimSpace(s) != "" {
+					t.Fatalf("something was typed into %s:\n%s", tc.agents[j].name, s)
+				}
+			}
+			if s := e.screen(t, origin); s != before {
+				t.Fatalf("something was typed into the app under the picker:\n%s", s)
+			}
+		})
+	}
+}
+
+// TestRunningAgentNotOffered checks that ctrl+y doesn't offer the agent under the
+// picker, or one in another session.
+func TestRunningAgentNotOffered(t *testing.T) {
+	e := start(t, `editor = { "my-editor", "{path}" }`)
+	bash := []string{"/bin/bash", "--norc", "--noprofile"}
+	claude := []string{filepath.Join(e.fake, "claude"), "Fix the parser"}
+	cases := []struct {
+		name string
+		// argv is what the block under the picker runs, and hint is its footer.
+		argv []string
+		hint string
+		// other is what a block in another session runs, if anything.
+		other []string
+	}{
+		{name: "the agent under the picker", argv: claude, hint: "@path → Claude Code"},
+		{name: "an agent in another session", argv: bash, hint: "path → bash", other: claude},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.other != nil {
+				_, block := e.session(t, fmt.Sprintf("other%d", i), tc.other...)
+				e.waitTitle(t, block, tc.other[1])
+			}
+			_, origin := e.session(t, fmt.Sprintf("none%d", i), tc.argv...)
+			picker := e.openPicker(t, origin, "rexide_files", nil)
+			e.waitFor(t, picker, tc.hint)
+			e.r(t, "send-key", "-b", picker, "ctrl+y")
+			e.waitFor(t, picker, "open → new my-editor")
+			e.r(t, "send-key", "-b", picker, "ctrl+y")
+			e.waitWithout(t, picker, "open → new my-editor")
+			// The footer of an agent elsewhere also names its folder.
+			if s := e.screen(t, picker); !strings.Contains(s, tc.hint) || strings.Contains(s, "(work)") {
+				t.Fatalf("the footer isn't %q:\n%s", tc.hint, s)
+			}
+		})
+	}
+}
+
+// TestRunningAgentQuits quits an agent while the picker offers it. The pick must
+// not go to the shell that started the agent.
+func TestRunningAgentQuits(t *testing.T) {
+	e := start(t)
+	session, origin := e.session(t, "quits", "/bin/bash", "--norc", "--noprofile")
+	shell := e.newTab(t, session, e.work, "/bin/bash", "--norc", "--noprofile")
+	e.waitFor(t, shell, "$")
+	e.r(t, "send", "-b", shell, filepath.Join(e.fake, "codex")+" 'Write the docs'; echo has quit\r")
+	e.waitTitle(t, shell, "Write the docs")
+
+	picker := e.openPicker(t, origin, "rexide_files", nil)
+	e.typeQuery(t, picker, "atxt", "a.txt")
+	e.r(t, "send-key", "-b", picker, "ctrl+y", "ctrl+y")
+	e.waitFor(t, picker, "path → codex (work)")
+	e.r(t, "send-key", "-b", shell, "ctrl+d")
+	e.waitFor(t, shell, "\nhas quit")
+	e.r(t, "send-key", "-b", picker, "enter")
+	e.waitFor(t, picker, "codex (work) is no longer running")
+	if s := e.screen(t, shell); strings.Contains(s, "a.txt") {
+		t.Fatalf("it typed into the shell:\n%s", s)
+	}
+}
+
+// TestRunningAgentBlocked sends a pick to an agent that is waiting for a
+// permission. The agent must not get it, because it would take it as the answer.
+func TestRunningAgentBlocked(t *testing.T) {
+	e := start(t, `editor = { "my-editor", "{path}" }`)
+	session, origin := e.session(t, "blocked", "/bin/bash", "--norc", "--noprofile")
+	agent := e.newTab(t, session, e.work, filepath.Join(e.fake, "claude"), "Fix the parser", "blocked")
+	e.waitTitle(t, agent, "Fix the parser")
+
+	picker := e.openPicker(t, origin, "rexide_files", nil)
+	e.typeQuery(t, picker, "atxt", "a.txt")
+	e.r(t, "send-key", "-b", picker, "ctrl+y", "ctrl+y")
+	e.waitFor(t, picker, "@path → Claude Code (work)")
+	e.r(t, "send-key", "-b", picker, "enter")
+	e.waitFor(t, picker, "Claude Code (work) is waiting for an answer")
+	if s := e.screen(t, agent); strings.TrimSpace(s) != "" {
+		t.Fatalf("it typed into the agent:\n%s", s)
+	}
+}
+
+// TestNewAgent starts a new agent with the pick in its prompt. It checks where the
+// agent opens, what its prompt is, and where the focus goes when it quits.
+func TestNewAgent(t *testing.T) {
+	// The directory of the fake agents is only known once start has run, so the
+	// config finds it from the server's environment.
+	e := start(t, `editor = { "my-editor", "{path}" }`,
+		`agent = { os.getenv("REXIDE_DIR") .. "/../fake/claude", "--prefill", "{prompt}" }`)
+	cases := []struct {
+		name string
+		// running starts another agent first, which ctrl+y offers before the
+		// new one.
+		running bool
+		action  string
+		query   string
+		row     string
+		hint    string
+		key     string
+		want    string
+		// direction is that of the split, or "" for a new tab.
+		direction string
+	}{
+		{name: "Enter: to the right", action: "rexide_files", query: "btxt", row: "b.txt", hint: "@path → new Claude Code",
+			key: "enter", want: "@b.txt", direction: "horizontal"},
+		{name: "ctrl+s: below, a grep match at its line", action: "rexide_grep", query: "line two", row: "docs/My Notes.md", hint: "@path#L1 → new Claude Code",
+			key: "ctrl+s", want: `@"docs/My Notes.md#L2"`, direction: "vertical"},
+		{name: "ctrl+t: a new tab", action: "rexide_files", query: "btxt", row: "b.txt", hint: "@path → new Claude Code",
+			key: "ctrl+t", want: "@b.txt"},
+		{name: "after a running agent", running: true, action: "rexide_files", query: "btxt", row: "b.txt", hint: "@path → new Claude Code",
+			key: "enter", want: "@b.txt", direction: "horizontal"},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			session, origin := e.session(t, fmt.Sprintf("new%d", i), "/bin/bash", "--norc", "--noprofile")
+			e.waitFor(t, origin, "$")
+			if tc.running {
+				e.startAgent(t, session, e.work, "claude", "Fix the parser")
+				e.r(t, "focus", origin)
+			}
+			known := e.blocks(t, session)
+
+			picker := e.openPicker(t, origin, tc.action, nil)
+			e.typeQuery(t, picker, tc.query, tc.row)
+			e.r(t, "send-key", "-b", picker, "ctrl+y", "ctrl+y")
+			if tc.running {
+				e.waitFor(t, picker, "@path → Claude Code (work)")
+				e.r(t, "send-key", "-b", picker, "ctrl+y")
+			}
+			e.waitFor(t, picker, tc.hint)
+			e.r(t, "send-key", "-b", picker, tc.key)
+			e.gone(t, session, picker)
+
+			agent := e.waitNewTerminal(t, session, known)
+			e.waitFor(t, agent, e.work+"> "+tc.want)
+			e.waitFocus(t, session, agent)
+			direction, second, ok := parentSplit(e.sessionView(t, session).Windows[0].Layers[0].Layout, agent)
+			if ok != (tc.direction != "") || direction != tc.direction || ok && !second {
+				t.Fatalf("the agent is in a %q split (found: %v, second: %v), want %q", direction, ok, second, tc.direction)
+			}
+
+			e.r(t, "send-key", "-b", agent, "enter", "ctrl+d")
+			e.gone(t, session, agent)
+			e.waitFocus(t, session, origin)
+		})
+	}
 }
 
 // TestPickHasNoTargets checks that "rexide pick" always prints the choice, and

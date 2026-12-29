@@ -374,8 +374,9 @@ local function receive(origin, items, verb, kind, root)
 	if res and res.delivered then return res.name or res.kind or "app" end
 end
 
--- A target is where a pick opens, if not in the app under the picker. It is a
--- new editor or a running one. The user chooses it with cycle_target.
+-- A target is where a pick goes, if not to the app under the picker. It is an
+-- editor or a coding agent, and either a new one or one that is already running.
+-- The user chooses it with cycle_target.
 
 -- The kinds of receiver that can be the target of a pick made elsewhere.
 local target_kinds = { nvim = true, neorex = true }
@@ -401,16 +402,11 @@ function M._editor()
 	return { "sh", "-c", "exec " .. e .. ' "$@"', "sh", "+{line}", "{path}" }, adapters.basename(e:match("%S+"))
 end
 
--- running_editors(origin) returns the editors in the origin's session, except
--- the one under the picker. Each is { id, name, title, cwd, file }.
-local function running_editors(origin)
-	local out, blocks = {}, {}
-	local view = rex.call("session.view", { session_id = origin.session })
-	for _, w in ipairs(view and view.windows or {}) do
-		for _, l in ipairs(w.layers or {}) do
-			for _, b in ipairs(l.blocks or {}) do blocks[#blocks + 1] = b.block_id end
-		end
-	end
+-- running_editors(origin, blocks) returns the editors that run in the given
+-- blocks, except the one under the picker. Each is { id, name, title, cwd,
+-- detail }, where detail is the file that it shows.
+local function running_editors(origin, blocks)
+	local out = {}
 	local s = server()
 	if not s then return out end
 	local res, err = s:call("receiver.list", { blocks = blocks, block = origin.block, pids = origin.pids })
@@ -418,33 +414,96 @@ local function running_editors(origin)
 	for _, r in ipairs(res and res.receivers or {}) do
 		if target_kinds[r.kind] then
 			local title = r.name .. " (" .. adapters.basename(r.cwd) .. ")"
-			out[#out + 1] = { id = r.id, name = r.name, title = title, cwd = r.cwd, file = r.file }
+			out[#out + 1] = { id = r.id, name = r.name, title = title, cwd = r.cwd, detail = r.file }
 		end
 	end
 	return out
 end
 
--- targets(origin) returns the targets for a picker over origin:
---
---   new         { name } of the new editor, or nil if no editor is set
---   no_editor   the message to show if new is nil
---   running     the list from running_editors
-local function targets(origin)
-	local editor, name = M._editor()
-	return { new = editor and { name = name }, no_editor = no_editor, running = running_editors(origin) }
+-- agent_in(block, session) looks for a coding agent in the foreground of a block.
+-- It returns the agent's adapter and the block's origin, or nil if there is none.
+local function agent_in(block, session)
+	local o = M.origin({ block_id = block, session_id = session })
+	local adapter = adapters.find(o, state.adapters)
+	if adapter and adapter.agent then return adapter, o end
 end
 
--- open_new opens the items in a new editor, in a pane beside the origin or in a
--- new tab. It returns a result for the picker, as M.deliver does.
-local function open_new(origin, items, verb)
+-- is_blocked(origin) reports whether the program in the origin's block is waiting
+-- for the user, for example to give a permission. It relies on the status that
+-- the program reports to Rex, so it returns false for one that reports none.
+local function is_blocked(origin)
+	local res = rex.block(origin.block):program_status({}) or {}
+	for _, r in ipairs(res.records or {}) do
+		if r.state == "blocked" and r.owner and r.owner.pid == origin.pids[1] then return true end
+	end
+	return false
+end
+
+-- new_agent(origin) returns the adapter for the program in the agent option, and
+-- the name to show for it. The option must be set.
+local function new_agent(origin)
+	local path = state.opts.agent[1]
+	local program = adapters.basename(path)
+	local adapter = adapters.find({ name = program, argv0 = program, path = path, cwd = origin.cwd }, state.adapters)
+	return adapter, adapter.title or program
+end
+
+-- running_agents(origin, blocks, kind) returns the coding agents that run in the
+-- given blocks, except the one under the picker. Each is { block, name, title,
+-- cwd, detail, hint }, where detail is the title of the terminal, and hint is the
+-- footer text for an item of the given kind.
+local function running_agents(origin, blocks, kind)
+	local out = {}
+	for _, id in ipairs(blocks) do
+		local adapter, o
+		if id ~= origin.block then adapter, o = agent_in(id, origin.session) end
+		if adapter then
+			local name, cwd = adapter.title or o.name, o.cwd or ""
+			local title = name .. " (" .. adapters.basename(cwd) .. ")"
+			out[#out + 1] = { block = id, name = name, title = title, cwd = cwd,
+				detail = (rex.block(id):title({}) or {}).title,
+				hint = adapters.describe({ title = title, enter = adapter.enter }, kind) }
+		end
+	end
+	return out
+end
+
+-- targets(origin, kind) returns the targets for a picker over origin that lists
+-- items of the given kind:
+--
+--   new_editor        { name } of the new editor, or nil if no editor is set
+--   no_editor         the message to show if new_editor is nil
+--   running_editors   the list from running_editors
+--   running_agents    the list from running_agents
+--   new_agent         { hint } of the new agent, or nil if no agent is set
+local function targets(origin, kind)
 	local editor, name = M._editor()
-	if not editor then return { notice = no_editor, keep = true } end
-	if verb == "qflist" then return { notice = "a new editor takes no quickfix list", keep = true } end
+	local blocks = {}
+	local view = rex.call("session.view", { session_id = origin.session })
+	for _, w in ipairs(view and view.windows or {}) do
+		for _, l in ipairs(w.layers or {}) do
+			for _, b in ipairs(l.blocks or {}) do blocks[#blocks + 1] = b.block_id end
+		end
+	end
+	local out = {
+		new_editor = editor and { name = name }, no_editor = no_editor,
+		running_editors = running_editors(origin, blocks), running_agents = running_agents(origin, blocks, kind),
+	}
+	if state.opts.agent then
+		local adapter, title = new_agent(origin)
+		out.new_agent = { hint = adapters.describe({ title = "new " .. title, enter = adapter.enter }, kind) }
+	end
+	return out
+end
+
+-- open_pane runs a command in a pane beside the origin, or in a new tab if the
+-- verb is "tab". It returns a result for the picker, as M.deliver does.
+local function open_pane(origin, verb, name, command)
 	local pane = { block = {
 		flavor = "com.superlogical.terminal.shell", label = name,
 		options = {
-			command = adapters.editor_command(editor, items), cwd = origin.cwd,
-			-- If the editor fails within this time, Rex keeps the pane open
+			command = command, cwd = origin.cwd,
+			-- If the program fails within this time, Rex keeps the pane open
 			-- so that the user can read the error. The default is too short
 			-- for a shell that starts slowly.
 			exit = { quick_exit_threshold_ms = 1000 },
@@ -468,12 +527,37 @@ local function open_new(origin, items, verb)
 	return { tab = res.window_id }
 end
 
--- open_running opens the items in the running editor `target`, and moves the
+-- open_new_editor opens the items in a new editor. It returns a result for the picker,
+-- as M.deliver does.
+local function open_new_editor(origin, items, verb)
+	local editor, name = M._editor()
+	if not editor then return { notice = no_editor, keep = true } end
+	if verb == "qflist" then return { notice = "a new editor takes no quickfix list", keep = true } end
+	return open_pane(origin, verb, name, adapters.editor_command(editor, items))
+end
+
+-- open_new_agent starts a new agent with the items in its prompt. The agent's
+-- adapter sets their form. The prompt isn't submitted, even if the adapter's entry
+-- is a submit. It returns a result for the picker, as M.deliver does.
+local function open_new_agent(origin, items, verb)
+	local adapter, name = new_agent(origin)
+	local entry = adapters.entry(adapter, items[1].kind)
+	local _, value = adapters.sink(entry)
+	local prompt = adapters.text(entry, value, items, origin)
+	local command = {}
+	for i, arg in ipairs(state.opts.agent) do
+		-- "%" is special in a replacement string, but not in a function's result.
+		command[i] = arg:gsub("{prompt}", function() return prompt end)
+	end
+	return open_pane(origin, verb, name, command)
+end
+
+-- open_running_editor opens the items in the running editor `target`, and moves the
 -- focus to it. It returns a result for the picker, as M.deliver does.
-local function open_running(origin, items, verb, target, root)
+local function open_running_editor(origin, items, verb, target, root)
 	local s, serr = server()
 	if not s then return { notice = tostring(serr), keep = true } end
-	local res, err = s:call("receiver.deliver", { id = target.id, verb = verb, kind = items[1].kind or "file", items = items, root = root })
+	local res, err = s:call("receiver.deliver", { id = target.id, verb = verb, kind = items[1].kind, items = items, root = root })
 	if err then
 		-- If Vim raised the error, show only its own message, such as "E37: No
 		-- write since last change". Name the editor as the footer does.
@@ -484,6 +568,21 @@ local function open_running(origin, items, verb, target, root)
 	if not res or not res.delivered then return { notice = target.title .. " has closed", keep = true } end
 	focus.block(origin.session, res.block, origin.client)
 	return {}
+end
+
+-- send_to_agent gives the items to the running agent `target`, as Enter does over
+-- that agent, and moves the focus to it. It ignores which key was pressed, because
+-- an agent has no splits or tabs. It returns a result for the picker, as M.deliver does.
+local function send_to_agent(ctx, origin, items, target, root)
+	-- The agent may have quit since the picker listed it. Don't type into the
+	-- shell that it leaves behind.
+	local adapter, there = agent_in(target.block, origin.session)
+	if not adapter then return { notice = target.title .. " is no longer running", keep = true } end
+	-- The agent would take the text as the answer to its question.
+	if is_blocked(there) then return { notice = target.title .. " is waiting for an answer", keep = true } end
+	local result = M.deliver(ctx, { items = items, root = root, origin = there })
+	focus.block(origin.session, target.block, origin.client)
+	return result
 end
 
 -- open_items opens files with Rex itself, next to the origin.
@@ -499,7 +598,7 @@ local function open_items(ctx, origin, items)
 end
 
 -- deliver(ctx, args) runs an action on the chosen items. If the user chose a
--- target and the action opens items, they open in that target. Otherwise it uses
+-- target and the action opens items, they go to that target. Otherwise it uses
 -- the first of these that applies:
 --
 --   1. The source's own action or confirm function.
@@ -507,12 +606,13 @@ end
 --   3. The adapter that matches the process in the block.
 --   4. The default adapter.
 --
--- args.target is an editor from running_editors, or { new = true } for a new
--- one. The result is a table with these optional fields:
+-- args.target is an editor from running_editors, an agent from running_agents,
+-- { new_editor = true } or { new_agent = true }. The result is a table with these
+-- optional fields:
 --
 --   notice      a message for the user
 --   keep        true to keep the picker open
---   tab         the ID of the tab that a new editor opened in
+--   tab         the ID of the tab that a new editor or agent opened in
 function M.deliver(ctx, args)
 	local items = args.items or {}
 	local src = args.source and pcall(M.resolve, args.source) and M.resolve(args.source) or {}
@@ -533,9 +633,12 @@ function M.deliver(ctx, args)
 		local root = args.root or origin.cwd
 		for _, it in ipairs(items) do
 			it.abspath = it.abspath or (it.path:match("^/") and it.path or root .. "/" .. it.path)
+			it.kind = it.kind or "file"
 		end
-		if args.target.id then return open_running(origin, items, M.verbs[action], args.target, root) end
-		return open_new(origin, items, M.verbs[action])
+		if args.target.block then return send_to_agent(ctx, origin, items, args.target, root) end
+		if args.target.id then return open_running_editor(origin, items, M.verbs[action], args.target, root) end
+		if args.target.new_agent then return open_new_agent(origin, items, M.verbs[action]) end
+		return open_new_editor(origin, items, M.verbs[action])
 	end
 
 	local fn = (src.actions or {})[action] or state.actions[action]
@@ -686,6 +789,9 @@ end
 --   editor      the command for a new editor, which Ctrl+Y offers. It is a list
 --               such as { "neorex", "+{line}", "{path}" }, or a string to run
 --               as "EDITOR +LINE FILE..." (default: $VISUAL, then $EDITOR)
+--   agent       the command for a new coding agent. It is a list such as
+--               { "claude", "--prefill", "{prompt}" }, where {prompt} stands for
+--               the chosen files. Ctrl+Y offers a new agent only if this is set.
 --   keys        { ["ctrl+e"] = "insert_plain", ["ctrl+t"] = false, ... }
 --   sources     { name = options }, as for source()
 --   adapters    { name = options }, as for adapter()
@@ -725,9 +831,9 @@ function M.setup(opts)
 	rex.action({
 		name = "rexide_picker_targets",
 		title = "Picker: targets (internal)",
-		description = "Used by the picker block: list the editors that a pick can open in.",
+		description = "Used by the picker block: list the editors and agents that a pick can go to.",
 		category = "Picker",
-		run = function(ctx, args) return targets(args.origin) end,
+		run = function(ctx, args) return targets(args.origin, args.kind) end,
 	})
 	rex.action({
 		name = "rexide_pick",

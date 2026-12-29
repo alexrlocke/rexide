@@ -15,6 +15,9 @@
 -- plugin = false if rexide has no plugin for that editor. The picker then tells
 -- the user that it can't open files there.
 --
+-- Set agent = true for a coding agent. When the user picks over another app,
+-- Ctrl+Y then offers to send the items to that agent.
+--
 -- An action looks up its entry by item kind. It uses enter[kind] if there is
 -- one, and enter.any otherwise. Each entry has one sink, which says what to do
 -- with the text: insert, submit, open, run or print. The join, prefix and
@@ -33,7 +36,7 @@ M.basename = basename
 -- The built-in adapters, in the order they are checked. The user's adapters
 -- are checked first.
 M.builtins = {
-	{ name = "claude", title = "Claude Code",
+	{ name = "claude", title = "Claude Code", agent = true,
 		match = { any = { { argv0 = "claude" }, { invoked_path = "claude" } } },
 		enter = {
 			file = { insert = "@{relpath|cc} " },
@@ -43,7 +46,7 @@ M.builtins = {
 		},
 		chunk = 800,
 	},
-	{ name = "agent", title = "agent",
+	{ name = "agent", agent = true,
 		match = { name = { "codex", "gemini", "aider", "opencode", "amp", "cursor-agent", "crush", "goose", "qwen" } },
 		enter = { file = { insert = "{relpath} " }, match = { insert = "{relpath}:{line} " }, range = { insert = "{relpath}:{line}-{end_line} " }, item = { insert = "{text} " } },
 		chunk = 800,

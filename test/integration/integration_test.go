@@ -24,11 +24,13 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,8 +51,66 @@ type env struct {
 	rxd    string // REXIDE_DIR
 	work   string // the fixture tree blocks start in
 	tmp    string // TMPDIR for blocks: short, so neorex's sockets fit
-	fake   string // a directory with the fake claude
+	fake   string // a directory with the fake agents
 	server *exec.Cmd
+}
+
+// fakeAgentNames are the names of the coding agents that this test binary can act
+// as. See TestMain.
+var fakeAgentNames = []string{"claude", "codex"}
+
+// TestMain runs the tests. If the binary was started under the name of a coding
+// agent, it acts as that agent instead.
+func TestMain(m *testing.M) {
+	if slices.Contains(fakeAgentNames, filepath.Base(os.Args[0])) {
+		runFakeAgent(os.Args[1:])
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// runFakeAgent acts as a coding agent. It discards its input, but the terminal
+// echoes it, which lets the tests see what was typed.
+//
+// It accepts these arguments:
+//
+//	--prefill PROMPT   print the working directory and the prompt
+//	TITLE              set the title of the terminal
+//	TITLE blocked      also report that the agent is waiting for a permission
+func runFakeAgent(args []string) {
+	switch {
+	case len(args) == 2 && args[0] == "--prefill":
+		dir, _ := os.Getwd()
+		fmt.Printf("%s> %s", dir, args[1])
+	case len(args) > 0:
+		if len(args) > 1 && args[1] == "blocked" {
+			fmt.Print("\x1b]7501;state=blocked:kind=permission\x1b\\")
+		}
+		fmt.Printf("\x1b]2;%s\x07", args[0])
+	}
+	io.Copy(io.Discard, os.Stdin)
+}
+
+// writeFakeAgents copies this test binary into dir, once for each name in
+// fakeAgentNames. rexide detects an agent by the name of its process.
+func writeFakeAgents(t *testing.T, dir string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range fakeAgentNames {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // shortDir returns a new directory under /tmp. The paths from t.TempDir can
@@ -133,12 +193,10 @@ func start(t *testing.T, extraOptions ...string) *env {
 	write(t, filepath.Join(e.work, "docs", "My Notes.md"), "notes\nline two here\nline three\n")
 	// These lines are wider than any preview, to test that they are cut.
 	write(t, filepath.Join(e.work, "wide.txt"), strings.Repeat(strings.Repeat("wide ", 60)+"\n", 40))
-	os.MkdirAll(e.tmp, 0o700)
-	// Build the stand-in for Claude Code as a program named claude. Rex
-	// detects Claude Code by its process name and argv0.
-	if out, err := exec.Command("go", "build", "-o", filepath.Join(e.fake, "claude"), "./testdata/fakeclaude").CombinedOutput(); err != nil {
-		t.Fatalf("building the fake claude: %v\n%s", err, out)
+	if err := os.MkdirAll(e.tmp, 0o700); err != nil {
+		t.Fatal(err)
 	}
+	writeFakeAgents(t, e.fake)
 	write(t, filepath.Join(d, "init.lua"), fmt.Sprintf(`local lua = %q
 package.path = lua .. "/?.lua;" .. lua .. "/?/init.lua;" .. package.path
 require("rexide.picker").setup({ bin = %q, bind = false, %s })
@@ -340,7 +398,10 @@ func (e *env) openPicker(t *testing.T, block, action string, args map[string]any
 	t.Helper()
 	argv := []string{"do", action, "-b", block}
 	if args != nil {
-		b, _ := json.Marshal(args)
+		b, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
 		argv = append(argv, "--args", string(b))
 	}
 	var res struct {

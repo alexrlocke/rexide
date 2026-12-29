@@ -39,16 +39,16 @@ later runs. `rexide setup --print` shows it without writing.
 
 Keys: Ctrl+Alt+F files, Ctrl+Alt+G live grep, Ctrl+Alt+B buffers,
 Ctrl+Alt+C changed files (git status), Ctrl+Alt+R resume. In the picker,
-`?` lists every key. Ctrl+Y changes where Enter opens a file: the app under
-the picker, a new editor or a running one. Ctrl+O shows or hides the preview, and
-Ctrl+L moves it to another side.
+`?` lists every key. Ctrl+Y changes where Enter sends a file: the app under the
+picker, an editor or a coding agent. Ctrl+O shows or hides the preview, and Ctrl+L
+moves it to another side.
 
 Two actions have no key by default: `toggle_follow` follows symbolic links, and
 `toggle_maximize` makes the picker fill the window. Bind them with
 `keys = { ["ctrl+z"] = "toggle_maximize" }`.
 
 Options go in `setup` in init.lua (see docs/configure.md, and
-docs/editors.md for editors):
+docs/editors.md for editors and coding agents):
 
 ```lua
 require("rexide.picker").setup({
@@ -61,6 +61,7 @@ require("rexide.picker").setup({
   },
   formatters = { file = { filename_first = true } },
   editor = { "neorex", "+{line}", "{path}" }, -- the new editor that Ctrl+Y offers (default: $VISUAL, then $EDITOR)
+  agent = { "claude", "--prefill", "{prompt}" }, -- the new agent that Ctrl+Y offers (default: none)
   hidden = true,                          -- list dot files
   keys = { ["ctrl+z"] = "toggle_maximize" },
   bind = { files = "ctrl+p" },
@@ -140,3 +141,22 @@ If it doesn't work:
   Remote Control in the app's settings.
 - The picker says that the editor `is suspended`: run `fg` in its pane.
 - neorex says that it `is too old`: update it to a release after 0.3.3.
+
+### Send to a coding agent from another app
+
+The user can also send files to a coding agent from another app. They press Ctrl+Y in
+the picker until the footer names the agent, then Enter.
+
+- `@path → Claude Code (folder)` adds the path to the prompt of a running agent.
+  `send → running agent (3)…` lists several to choose from.
+- `@path → new Claude Code` starts a new agent with the path in its prompt.
+
+If it doesn't work:
+
+- A running agent isn't offered: it must be in the same Rex session, in the
+  foreground of its pane, and have an adapter with `agent = true`. Claude Code, codex
+  and other common agents have one.
+- A new agent isn't offered: set the `agent` option.
+- A new agent starts with an empty prompt: add `{prompt}` to the `agent` option.
+- The picker says that the agent `is waiting for an answer`: answer it in its pane.
+- The picker says that `rexide has changed`: run `rex config reload`.

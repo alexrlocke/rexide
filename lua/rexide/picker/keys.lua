@@ -59,7 +59,7 @@ M.descriptions = {
 	select_all = "select every match (again: none)",
 	open = "open in the editor", open_split = "open in a split", open_vsplit = "open in a vertical split",
 	open_tab = "open in a tab", qflist = "send every match to the quickfix list (or insert them)",
-	cycle_target = "open here / in a new editor / in a running editor",
+	cycle_target = "send files here, to an editor or to a coding agent",
 	toggle_live = "live grep / filter the matches",
 	toggle_hidden = "hidden files", toggle_ignored = "ignored files", toggle_follow = "follow links",
 	toggle_regex = "regex / fixed text", toggle_preview = "show or hide the preview", toggle_maximize = "full window",

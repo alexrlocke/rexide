@@ -13,9 +13,9 @@
 -- rexide_picker_deliver. That action sends them to the app registered for the
 -- block, or to an adapter if there is none.
 --
--- The action cycle_target changes where the items open: in the app under the
--- picker, in a new editor, or in a running one. If several editors are running,
--- the block lists them in place of the items. See open_chooser.
+-- The action cycle_target changes where the items go: to the app under the picker,
+-- or to an editor or a coding agent. If several editors or agents are running, the
+-- block lists them in place of the items. See open_chooser.
 
 local layout = require("rexide.picker.layout")
 local keymod = require("rexide.picker.keys")
@@ -35,7 +35,7 @@ local style, trunc = paint.style, paint.trunc
 -- The queries typed for each source, newest last.
 local history = {}
 
--- The tabs that were opened for a new editor, by window ID. Each entry is
+-- The tabs that were opened for a new editor or agent, by window ID. Each entry is
 -- { session, origin, client, active }: origin is the block that the pick was
 -- made over, client is the app that made it, and active is whether the user is
 -- in the tab.
@@ -227,8 +227,8 @@ end
 
 -- update_preview shows the item under the cursor in the preview, if it is open.
 -- It doesn't let Rex draw in between, so the picker and the preview change
--- together. While the user chooses an editor, the preview stays on the file
--- that will open.
+-- together. While the user chooses an editor or an agent, the preview stays on
+-- the file that will go there.
 local function update_preview(c)
 	if not c.pane or c.closed or c.back then return end
 	local request = preview_request(c)
@@ -279,16 +279,22 @@ end
 
 -- hint_text returns the footer text that says what Enter does.
 local function hint_text(c)
-	if c.back then return "⏎ open → this editor" end
-	if c.target == "new" then
-		if not c.targets.new then return c.targets.no_editor end
-		return "⏎ open → new " .. c.targets.new.name
+	if c.back then return c.target == "running_agents" and "⏎ send → this agent" or "⏎ open → this editor" end
+	if c.target == "new_editor" then
+		if not c.targets.new_editor then return c.targets.no_editor end
+		return "⏎ open → new " .. c.targets.new_editor.name
 	end
-	if c.target == "running" then
-		local list = c.targets.running
+	if c.target == "running_editors" then
+		local list = c.targets.running_editors
 		if #list == 1 then return "⏎ open → " .. list[1].title end
 		return "⏎ open → running editor (" .. #list .. ")…"
 	end
+	if c.target == "running_agents" then
+		local list = c.targets.running_agents
+		if #list == 1 then return "⏎ " .. list[1].hint end
+		return "⏎ send → running agent (" .. #list .. ")…"
+	end
+	if c.target == "new_agent" then return "⏎ " .. c.targets.new_agent.hint end
 	return c.o.hint or ""
 end
 
@@ -459,10 +465,13 @@ local function chosen_items(c, action)
 	return items, c.o.spec.root
 end
 
+local only_files_notice = "only files can go to an editor or agent"
+
 -- The actions that open items. Only these use the target.
 local open_actions = { confirm = true, open = true, open_split = true, open_vsplit = true, open_tab = true, qflist = true }
 
--- openable returns true if an editor can open all of the items.
+-- openable returns true if all of the items are files. Only files can go to a
+-- target.
 local function openable(items)
 	for _, it in ipairs(items) do
 		if not it.path or it.kind == "item" then return false end
@@ -483,10 +492,10 @@ local chooser_actions = {
 	list_down = true, list_up = true, list_scroll_down = true, list_scroll_up = true, list_first = true, list_last = true,
 }
 
--- open_chooser lists the running editors in place of the items. Enter sends the
--- items to an editor, and Esc goes back to the items. The state of the items'
--- list is kept in c.back, so that the picker can show it again if the editor
--- doesn't take the items.
+-- open_chooser lists the running editors or agents in place of the items. Enter
+-- sends the items to one, and Esc goes back to the items. The state of the
+-- items' list is kept in c.back, so that the picker can show it again if the
+-- editor or agent doesn't take the items.
 local function open_chooser(self, action, items, root)
 	local c = C(self)
 	local back = { action = action, items = items, root = root, query = c.field.text }
@@ -498,13 +507,15 @@ local function open_chooser(self, action, items, root)
 		if (p .. "/"):sub(1, #home) == home then return "~" .. p:sub(#home) end
 		return p
 	end
-	for i, e in ipairs(c.targets.running) do
-		local file = e.file or ""
-		if file:sub(1, #e.cwd + 1) == e.cwd .. "/" then file = file:sub(#e.cwd + 2) end
-		c.local_items[i] = { text = e.name .. "  " .. tilde(e.cwd), detail = tilde(file), editor = e }
+	for i, e in ipairs(c.targets[c.target]) do
+		-- The detail is the file that an editor shows, or the title of an agent's
+		-- terminal.
+		local detail = e.detail or ""
+		if detail:sub(1, #e.cwd + 1) == e.cwd .. "/" then detail = detail:sub(#e.cwd + 2) end
+		c.local_items[i] = { text = e.name .. "  " .. tilde(e.cwd), detail = tilde(detail), target = e }
 		c.local_texts[i] = c.local_items[i].text
 	end
-	c.title, c.st, c.note = "Open in", nil, nil
+	c.title, c.st, c.note = c.target == "running_agents" and "Send to" or "Open in", nil, nil
 	c.cursor, c.top = 0, 0
 	c.field.text = ""
 	local_query(c)
@@ -640,8 +651,12 @@ function check_panes(self)
 end
 
 -- deliver passes items to the config, and closes the picker unless the config
--- asks to keep it open. target is nil for the app under the picker, { new =
--- true } for a new editor, or an editor from c.targets.running.
+-- asks to keep it open. target is one of these:
+--
+--   nil                    the app under the picker
+--   { new_editor = true }  a new editor
+--   { new_agent = true }   a new agent
+--   a list entry           a running editor or agent, from c.targets
 local function deliver(self, action, items, root, target)
 	local c = C(self)
 	local result, err = rex.invoke("rexide_picker_deliver", {
@@ -676,17 +691,17 @@ local function deliver(self, action, items, root, target)
 end
 
 -- finish runs an action on the chosen items. In the chooser, it sends the items
--- to the editor under the cursor.
+-- to the editor or agent under the cursor.
 local function finish(self, action)
 	local c = C(self)
 	if c.back then
 		local at = c.local_res and c.local_res[c.cursor + 1]
 		if not at then return end
-		local editor, back = c.local_items[at[1]].editor, c.back
+		local target, back = c.local_items[at[1]].target, c.back
 		close_chooser(self)
 		-- Enter repeats the action that opened the chooser. A split or tab key
 		-- replaces it.
-		deliver(self, action == "confirm" and back.action or action, back.items, back.root, editor)
+		deliver(self, action == "confirm" and back.action or action, back.items, back.root, target)
 		return
 	end
 	local items, root = chosen_items(c, action)
@@ -698,14 +713,15 @@ local function finish(self, action)
 	local target
 	if open_actions[action] and c.target then
 		if not openable(items) then
-			c.notice = "only files open in an editor"
+			c.notice = only_files_notice
 			return
 		end
-		target = { new = true }
+		target = { [c.target] = true }
 	end
-	if target and c.target == "running" then
-		if #c.targets.running > 1 then return open_chooser(self, action, items, root) end
-		target = c.targets.running[1]
+	if target and (c.target == "running_editors" or c.target == "running_agents") then
+		local list = c.targets[c.target]
+		if #list > 1 then return open_chooser(self, action, items, root) end
+		target = list[1]
 	end
 	deliver(self, action, items, root, target)
 end
@@ -756,23 +772,37 @@ local function notify(self, text)
 	self:after(1.5, function() if c.notice == text then c.notice = nil self:redraw() end end)
 end
 
--- cycle_target changes where a pick opens: the app under the picker, a new
--- editor, then a running editor if there is one. It asks for the editors each
--- time, because one may have started or closed since.
+-- cycle_target moves to the next place where a pick can go. The order is the app
+-- under the picker, a new editor, a running editor, a running agent and a new
+-- agent. It skips the ones that aren't available. It asks for them each time,
+-- because an editor or agent may have started or closed since.
 local function cycle_target(self)
 	local c = C(self)
 	if c.o.print or c.o.token then notify(self, "rexide pick only prints the choice") return end
 	-- A source of kind item doesn't say what its items are, so look at them.
 	if c.o.kind == "item" and not openable(chosen_items(c, "confirm") or {}) then
-		notify(self, "only files open in an editor")
+		notify(self, only_files_notice)
 		return
 	end
-	local res, err = rex.invoke("rexide_picker_targets", { origin = c.o.origin })
+	-- The items are files, even if the kind of the source is only item.
+	local kind = c.o.kind ~= "item" and c.o.kind or "file"
+	local res, err = rex.invoke("rexide_picker_targets", { origin = c.o.origin, kind = kind })
 	if not res then notify(self, tostring(err)) return end
+	-- When rexide is updated, Rex loads this file again by itself, but it loads the
+	-- config module only on a reload. An older config module lists no agents.
+	if not res.running_agents then notify(self, "rexide has changed: run rex config reload") return end
 	c.targets = res
-	if not c.target then c.target = "new"
-	elseif c.target == "new" and #res.running > 0 then c.target = "running"
-	else c.target = nil end
+	-- A new editor is always offered. If none is set, the footer says how to set it.
+	local offered = {
+		new_editor = true, running_editors = #res.running_editors > 0,
+		running_agents = #res.running_agents > 0, new_agent = res.new_agent,
+	}
+	local passed = not c.target
+	for _, target in ipairs({ "new_editor", "running_editors", "running_agents", "new_agent" }) do
+		if passed and offered[target] then c.target = target return end
+		passed = passed or target == c.target
+	end
+	c.target = nil
 end
 
 -- cycle_preview moves the preview to the next side of the picker. If the

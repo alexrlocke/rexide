@@ -11,15 +11,17 @@ pick.setup({
   formatters = { file = { filename_first = true, truncate = "left" } },
   hidden = false, ignored = false, follow = false,
   editor = { "neorex", "+{line}", "{path}" },   -- the new editor that Ctrl+Y offers
+  agent = { "claude", "--prefill", "{prompt}" },  -- the new agent that Ctrl+Y offers
   keys = { ["ctrl+e"] = "insert_plain", ["ctrl+t"] = false },
   bind = { files = "ctrl+p", grep = "ctrl+/" },   -- or false for no keys
   theme = { match = { fg = 5, bold = true } },
 })
 ```
 
-Run `rex config reload` after you change it. For `editor`, see
-[docs/editors.md](editors.md#the-editor-option). The other options are described
-below, and in the comment on `setup` in `lua/rexide/picker/init.lua`.
+Run `rex config reload` after you change it. The [`editor`](editors.md#the-editor-option)
+and [`agent`](editors.md#the-agent-option) options have their own guide. The other
+options are described below, and in the comment on `setup` in
+`lua/rexide/picker/init.lua`.
 
 ## Keys
 
@@ -344,8 +346,12 @@ When you press Enter, rexide uses the first of these that applies:
    before the built-in ones.
 4. The `default` adapter, which inserts the plain path.
 
-If you press Ctrl+Y to [open the item in an
-editor](editors.md#open-in-an-editor), rexide doesn't use any of these.
+Ctrl+Y changes this:
+
+- If you [open the item in an editor](editors.md#open-in-an-editor), rexide uses
+  none of these.
+- If you [send it to a coding agent](editors.md#send-to-a-coding-agent), rexide
+  uses the adapter for that agent, and not the one for the app under the picker.
 
 ### Match a process
 
@@ -417,6 +423,29 @@ use several, as in `{path|dir|sh}`.
 | `uri` | A `file://` address. Use it with `{abspath}`. |
 | `name`, `dir` | The last part of a path, or the folder that contains it |
 | `upper`, `lower` | In upper case or lower case |
+
+### Adapters for coding agents
+
+Set `agent = true` in the adapter for a coding agent. When you pick over another
+app, Ctrl+Y then offers to [send the file to that
+agent](editors.md#send-to-a-coding-agent):
+
+```lua
+pick.adapter("my-agent", {
+  title = "My Agent",
+  match = { name = "my-agent" },
+  agent = true,
+  enter = {
+    file = { insert = "{relpath} " },
+    match = { insert = "{relpath}:{line} " },
+  },
+})
+```
+
+The picker shows the `title`, or the name of the process if you leave it out.
+
+If you start a [new agent](editors.md#in-a-new-agent), its entries must use
+`insert` or `submit`. In a new agent, both only fill in the prompt.
 
 ### Adapters for editors
 
