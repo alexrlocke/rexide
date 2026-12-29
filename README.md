@@ -35,6 +35,13 @@ files come from `find`, grep from `grep -r`, and previews are plain text.
 `rexide setup --lua DIR` points the config at the `lua` directory of a
 checkout.
 
+The first time you run `rexide setup`, it asks which coding agent and editor
+[Ctrl+Y](docs/editors.md) should open. To skip the questions, choose them with flags:
+
+```sh
+rexide setup --agent claude --editor nvim
+```
+
 ## Use
 
 | Key | Picker |
@@ -117,8 +124,8 @@ require("rexide.picker").setup({
 })
 ```
 
-`rexide setup` replaces the block that it wrote in `init.lua`, so keep a copy of
-your options if you run it again.
+You can add these to the block that `rexide setup` wrote. Once you have edited the
+block, setup [doesn't change it](docs/configure.md#run-setup-again).
 
 [docs/configure.md](docs/configure.md) covers the rest: every option, the layout,
 your own lists to pick from, and what Enter does in each app.

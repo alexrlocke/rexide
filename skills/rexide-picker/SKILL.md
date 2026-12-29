@@ -34,8 +34,15 @@ effects. `rex config reload` is the way to load it.
 ## Set it up
 
 `rexide setup` writes a block between `-- >>> rexide` and `-- <<< rexide`
-in `~/.config/rex/init.lua` (keeping a `.bak`), and replaces that block on
-later runs. `rexide setup --print` shows it without writing.
+in `~/.config/rex/init.lua` (keeping a `.bak`). `rexide setup --print` shows
+the block without writing it.
+
+The first time it runs in a terminal, it asks which coding agent and editor Ctrl+Y
+should open. To skip the questions, use `--agent claude` and `--editor nvim`.
+
+If the user hasn't edited the block, later runs update it and keep the agent and the
+editor. If they have, setup doesn't change the block, and lists the lines to change.
+Edit those lines in the block yourself.
 
 Keys: Ctrl+Alt+F files, Ctrl+Alt+G live grep, Ctrl+Alt+B buffers,
 Ctrl+Alt+C changed files (git status), Ctrl+Alt+R resume. In the picker,

@@ -47,7 +47,7 @@ func main() {
 	case "doctor":
 		err = doctor(ctx, os.Stdout, args)
 	case "setup":
-		err = setup(os.Stdout, args)
+		err = setup(terminalInput(), os.Stdout, args)
 	case "version", "--version", "-v":
 		fmt.Println(server.Version)
 	case "help", "-h", "--help":

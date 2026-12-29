@@ -23,6 +23,36 @@ and [`agent`](editors.md#the-agent-option) options have their own guide. The oth
 options are described below, and in the comment on `setup` in
 `lua/rexide/picker/init.lua`.
 
+## The setup command
+
+`rexide setup` adds rexide to Rex's `init.lua`. It writes a block between two marker
+comments, and leaves the rest of the file alone. If the file already exists, setup
+saves a copy of it as `init.lua.bak` first.
+
+The first time you run it in a terminal, it asks which coding agent and editor
+[Ctrl+Y](editors.md) should open. It lists the ones that you have installed.
+
+| Flag | Description |
+| --- | --- |
+| `--agent claude` | Sets the [`agent` option](editors.md#the-agent-option) for Claude Code, the only agent that setup supports |
+| `--editor NAME` | Sets the [`editor` option](editors.md#the-editor-option), such as `nvim` |
+| `--print` | Prints the block, and doesn't change the file |
+| `--config FILE` | Changes this file, and not the default one |
+| `--bin FILE`, `--lua DIR` | Set where rexide's binary and Lua files are |
+
+If you use `--agent` or `--editor`, setup doesn't ask any questions.
+
+### Run setup again
+
+You can run `rexide setup` again at any time, for example after you move rexide:
+
+- If you haven't edited the block, setup updates it. It keeps the agent and the editor
+  that you chose, unless you use a flag to change them.
+- If you have edited the block, setup doesn't change it. It lists any lines that you
+  need to change yourself.
+
+To start again, delete the block and run `rexide setup`.
+
 ## Keys
 
 There are two sets of keys. `bind` sets the keys that open a picker, and `keys`

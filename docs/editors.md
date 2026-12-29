@@ -94,8 +94,10 @@ open.
 
 ## The editor option
 
-The `editor` option sets the command for a new editor. It is a list with the
-program and its arguments:
+The `editor` option sets the command for a new editor. The [setup
+command](configure.md#the-setup-command) can write it for you, as in
+`rexide setup --editor nvim`. To write it yourself, use a list with the program and
+its arguments:
 
 ```lua
 require("rexide.picker").setup({
@@ -181,8 +183,10 @@ closes and you return to where you were.
 
 ## The agent option
 
-The `agent` option sets the command for a new agent. It is a list with the program
-and its arguments:
+The `agent` option sets the command for a new agent. For Claude Code, the [setup
+command](configure.md#the-setup-command) can write it for you, as in
+`rexide setup --agent claude`. To write it yourself, use a list with the program and
+its arguments:
 
 ```lua
 require("rexide.picker").setup({
