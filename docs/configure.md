@@ -162,6 +162,31 @@ sources = {
 
 `preview = true` shows the preview without changing the side that it is on.
 
+## File paths
+
+`formatters.file` sets how files look in the list. To show the full path, with
+the folders dimmed and the middle of a long path collapsed:
+
+```lua
+formatters = { file = { filename_first = false, truncate = "center" } },
+```
+
+| Option | Default | Does |
+| --- | --- | --- |
+| `filename_first` | `false` | `true` shows `main.go src/app` instead of `src/app/main.go` |
+| `truncate` | `"left"` | Which part of a path to cut when it doesn't fit |
+| `icons` | `false` | Shows an icon for the file type. Needs a Nerd Font |
+
+`truncate` can be:
+
+| Value | A long path looks like |
+| --- | --- |
+| `"left"` | `…/name/main.go` |
+| `"center"` | `very/…/name/main.go` |
+| `"right"` | `very/long/direc…` |
+
+To change the colour of the folders, set the `dir` style in [`theme`](#colours).
+
 ## Colours
 
 By default, the picker and its previews use the colours of your Rex theme. Use
