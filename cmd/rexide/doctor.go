@@ -62,16 +62,9 @@ func doctor(ctx context.Context, w io.Writer, args []string) error {
 			add("server", "ok", fmt.Sprintf("pid %d at %s", h.PID, sock), "")
 		}
 		if err == nil {
-			if h.Rg != "" {
-				add("rg", "ok", h.Rg, "")
-			} else {
-				add("rg", "warn", "not found: files use find, grep uses grep -r (slower, no .gitignore)", "install ripgrep")
-			}
-			if h.Bat != "" {
-				add("bat", "ok", h.Bat, "")
-			} else {
-				add("bat", "warn", "not found: previews are plain text", "install bat")
-			}
+			checks = append(checks,
+				checkTool("rg", h.Rg, "files use find, grep uses grep -r (slower, no .gitignore)", "ripgrep"),
+				checkTool("bat", h.Bat, "previews are plain text", "bat"))
 		}
 	}
 
@@ -144,4 +137,19 @@ func doctor(ctx context.Context, w io.Writer, args []string) error {
 		return exitCode(1)
 	}
 	return nil
+}
+
+// checkTool returns the doctor's check of rg or bat. The found argument is the
+// path that the server uses, or "" if it found none. The without argument says
+// what happens without the tool, and pkg is the package to install.
+func checkTool(name, found, without, pkg string) check {
+	if found != "" {
+		return check{name, "ok", found, ""}
+	}
+	// The user's shell may have a PATH that the server doesn't.
+	if p, err := exec.LookPath(name); err == nil {
+		return check{name, "warn", fmt.Sprintf("the server can't find %s: %s", p, without),
+			fmt.Sprintf("add %s = %q to pick.setup, then rex config reload and rex do rexide_picker_start replace=true", name, p)}
+	}
+	return check{name, "warn", "not found: " + without, "install " + pkg}
 }

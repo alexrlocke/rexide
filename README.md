@@ -50,6 +50,10 @@ To open picks in Neovim, neorex or Vim, also
 Install ripgrep and bat too, unless you use Homebrew or Nix, which include them.
 Without them, files come from `find`, grep from `grep -r`, and previews are plain text.
 
+Rex may run rexide without your shell's PATH. rexide also looks next to its own binary
+and in the usual install directories, such as Homebrew's. If yours are somewhere else,
+set `rg = "/path/to/rg"` and `bat = "/path/to/bat"` in `pick.setup`.
+
 Release tarballs are signed with [minisign](https://jedisct1.github.io/minisign/).
 The install script checks the signature when minisign is installed. To check a
 tarball you downloaded yourself:

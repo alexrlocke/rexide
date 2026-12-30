@@ -93,8 +93,8 @@ func serve(args []string) error {
 	state := fs.String("state", server.StateDir(), "directory for frecency and resume state")
 	idle := fs.Duration("idle", 10*time.Minute, "exit after this long with nothing to do (0 never)")
 	replace := fs.Bool("replace", false, "stop a server that is already running, and take over")
-	rg := fs.String("rg", "", "the rg binary (default: rg on PATH)")
-	bat := fs.String("bat", "", "the bat binary (default: bat on PATH)")
+	rg := fs.String("rg", "", "the rg binary (default: rg on PATH, or in a usual install directory)")
+	bat := fs.String("bat", "", "the bat binary (default: bat on PATH, or in a usual install directory)")
 	logPath := fs.String("log", "", "write a log to this file (auto: rexide.log in --dir)")
 	debug := fs.Bool("debug", false, "log every call")
 	fs.Parse(args)
@@ -120,6 +120,11 @@ func serve(args []string) error {
 	if *idle == 0 {
 		*idle = -1
 	}
+	// Rex's server often runs without the PATH that the user's shell sets, and
+	// this process inherits it. Add the places where rg and bat often are.
+	// Homebrew links them beside rexide, whatever its prefix is.
+	os.Setenv("PATH", os.Getenv("PATH")+":"+filepath.Dir(invokedPath())+
+		os.ExpandEnv(":$HOME/.cargo/bin:/home/linuxbrew/.linuxbrew/bin:/opt/homebrew/bin:/usr/local/bin"))
 	s := server.New(server.Options{Dir: *dir, StateDir: *state, Idle: *idle, Rg: *rg, Bat: *bat, Log: logger})
 	if err := s.Listen(*replace); err != nil {
 		if errors.Is(err, server.ErrRunning) {
