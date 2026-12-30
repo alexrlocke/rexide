@@ -1,7 +1,7 @@
 # rexide
 
-A fast & configurable picker built for Rex. Built to be a high-quality primitive
-that any terminal app can benefit from.
+A fast & configurable picker built for Rex (For now...) . Built to be a 
+high-quality primitive that any terminal app running in rex can benefit from.
 
 The action taken varies depending on the context where the picker is run.
 
