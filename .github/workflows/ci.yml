@@ -18,6 +18,8 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # the tests take a few minutes at most
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -27,8 +29,13 @@ jobs:
 
       # The end-to-end tests in test/integration need a Rex server, so they
       # don't run here.
-      - name: Test
-        run: nix develop -c make test test-editors
+      - name: Go tests
+        run: nix develop -c make test
+        timeout-minutes: 10
+
+      - name: Editor tests
+        run: nix develop -c make test-editors
+        timeout-minutes: 5
 
       # builds the Nix package and runs the Go tests in its sandbox
       - name: Check the flake

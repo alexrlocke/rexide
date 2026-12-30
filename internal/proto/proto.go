@@ -70,7 +70,7 @@ const (
 type Handler func(ctx context.Context, c *Conn, params json.RawMessage) (any, error)
 
 // Conn is one connection. Incoming calls run concurrently, each in its own
-// goroutine, unless Serial is set.
+// goroutine, unless Serial or InOrder says otherwise.
 type Conn struct {
 	r *bufio.Reader
 	w io.Writer
@@ -81,6 +81,10 @@ type Conn struct {
 	Handle func(method string) Handler
 	// Serial handles incoming calls one at a time, in order.
 	Serial bool
+	// InOrder reports whether to handle calls to a method before reading the
+	// next message, so that they take effect in the order they were sent. Such
+	// a handler must be quick, and must not call the peer. It may be nil.
+	InOrder func(method string) bool
 
 	wmu     sync.Mutex
 	mu      sync.Mutex
@@ -160,7 +164,7 @@ func (c *Conn) Serve(ctx context.Context) error {
 			c.answer(&m)
 			continue
 		}
-		if c.Serial {
+		if c.Serial || (c.InOrder != nil && c.InOrder(m.Method)) {
 			c.dispatch(ctx, &m)
 		} else {
 			go c.dispatch(ctx, &m)

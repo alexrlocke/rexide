@@ -484,6 +484,24 @@ func TestRootFromReceiver(t *testing.T) {
 	}
 }
 
+// TestReceiverRegisterOrder checks that when an app registers several times in a
+// row, the server keeps the last registration.
+func TestReceiverRegisterOrder(t *testing.T) {
+	_, c := testServer(t, Options{})
+	for range 200 {
+		for _, blocks := range [][]string{{"block:old"}, {"block:older"}, {}} {
+			if err := c.Notify("receiver.register", map[string]any{"kind": "neorex", "blocks": blocks}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, block := range []string{"block:old", "block:older"} {
+			if r := call[map[string]any](t, c, "receiver.find", map[string]any{"block": block}); r != nil {
+				t.Fatalf("%s is still registered: %v", block, r)
+			}
+		}
+	}
+}
+
 // TestReceiverLifecycle checks what happens when a receiver registers again
 // and when it disconnects.
 func TestReceiverLifecycle(t *testing.T) {

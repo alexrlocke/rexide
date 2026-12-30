@@ -356,6 +356,9 @@ func (s *Server) touch() {
 func (s *Server) serveConn(c *proto.Conn, serial bool) {
 	c.Handle = s.handler
 	c.Serial = serial
+	// An editor may register twice in a row, such as when a window closes. The
+	// last registration has to win.
+	c.InOrder = func(method string) bool { return method == "receiver.register" }
 	c.Serve(context.Background())
 	s.mu.Lock()
 	if r := s.receivers[c]; r != nil {

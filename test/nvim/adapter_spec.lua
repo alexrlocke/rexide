@@ -21,7 +21,11 @@ assert(vim.wait(5000, function() return vim.uv.fs_stat(sock) ~= nil end, 10), "t
 local failed, passed = 0, 0
 local function test(name, fn)
 	local ok, err = xpcall(fn, debug.traceback)
-	if ok then passed = passed + 1 else
+	if ok then
+		passed = passed + 1
+		-- Print each test as it finishes, so that a log shows where a run hung.
+		io.stderr:write("ok " .. name .. "\n")
+	else
 		failed = failed + 1
 		io.stderr:write("FAIL " .. name .. "\n" .. tostring(err) .. "\n\n")
 	end
@@ -165,8 +169,7 @@ local function publish(panes)
 	vim.api.nvim_exec_autocmds("User", { pattern = "NeorexPanesChanged", modeline = false })
 end
 -- find waits until the receiver registered for block passes check, and returns
--- it. It has to poll, because the server may answer before it has handled a
--- recent registration.
+-- it. It has to poll, because the plugin may not have registered yet.
 local function find(block, check)
 	local r
 	assert(vim.wait(3000, function()
@@ -342,5 +345,5 @@ end)
 rexide.disconnect()
 fake.srv:close()
 vim.fn.delete(dir, "rf")
-print(("%d passed, %d failed"):format(passed, failed))
+io.stderr:write(("%d passed, %d failed\n"):format(passed, failed))
 vim.cmd(failed > 0 and "cquit 1" or "qall!")
