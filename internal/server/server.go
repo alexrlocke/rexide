@@ -37,7 +37,7 @@ import (
 // Version is the version of the server. The picker block restarts a server
 // whose version differs from its own. When you change it, change version.lua too:
 // the flake reads the version from there.
-var Version = "0.2.0"
+var Version = "0.2.1"
 
 // Options configures a server.
 type Options struct {
