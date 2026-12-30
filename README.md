@@ -20,20 +20,22 @@ bonuses for matches in the file name and frecency.
 
 rexide needs a Rex server of 1.1.0-preview.2 or later, to support custom lua blocks.
 
-With Nix:
+Download the latest release for your OS and architecture (macOS or Linux,
+x86_64 or arm64):
 
 ```sh
-nix profile install github:alexrlocke/rexide
+curl -fsSL https://raw.githubusercontent.com/alexrlocke/rexide/main/install.sh | sh
+```
+
+This puts the binary in `~/.local/bin` and its Lua files and editor plugins in
+`~/.local/share/rexide`. You can also install it with [Homebrew](#homebrew),
+[Nix](#nix) or [from source](#build-from-source). Then set it up:
+
+```sh
 rexide setup        # writes the rexide block in ~/.config/rex/init.lua
 rex config reload
 rexide doctor       # in a Rex block: checks the lot, says what to fix
 ```
-
-The package puts `rg` and `bat` on rexide's PATH. Elsewhere, build it with
-`go build ./cmd/rexide` (Go 1.27) and install ripgrep and bat: without them
-files come from `find`, grep from `grep -r`, and previews are plain text.
-`rexide setup --lua DIR` points the config at the `lua` directory of a
-checkout.
 
 The first time you run `rexide setup`, it asks which coding agent and editor
 [Ctrl+Y](docs/editors.md) should open. To skip the questions, choose them with flags:
@@ -41,6 +43,68 @@ The first time you run `rexide setup`, it asks which coding agent and editor
 ```sh
 rexide setup --agent claude --editor nvim
 ```
+
+To open picks in Neovim, neorex or Vim, also
+[set up the editor plugin](docs/editors.md#set-up-the-plugins).
+
+Install ripgrep and bat too, unless you use Homebrew or Nix, which include them.
+Without them, files come from `find`, grep from `grep -r`, and previews are plain text.
+
+Release tarballs are signed with [minisign](https://jedisct1.github.io/minisign/).
+The install script checks the signature when minisign is installed. To check a
+tarball you downloaded yourself:
+
+```sh
+minisign -Vm rexide-aarch64-macos.tar.gz -P RWQQJtWxf34KVgDlKtZD/NvjreDG28UlVyhgKwQwZ5r3DQCwq5TkI3F5
+```
+
+### Homebrew
+
+On macOS or Linux:
+
+```sh
+brew install alexrlocke/tap/rexide
+```
+
+### Nix
+
+The flake builds rexide for Linux and Apple Silicon Macs, and puts `rg` and `bat`
+on its PATH:
+
+```sh
+nix profile install github:alexrlocke/rexide
+```
+
+Or add it as a flake input:
+
+```nix
+inputs.rexide.url = "github:alexrlocke/rexide";
+```
+
+then either use
+`inputs.rexide.packages.${pkgs.stdenv.hostPlatform.system}.default`, or add
+`inputs.rexide.overlays.default` to your nixpkgs overlays and use
+`pkgs.rexide`.
+
+### Build from source
+
+You need Go 1.27 and make:
+
+```sh
+git clone https://github.com/alexrlocke/rexide
+cd rexide
+make install                      # to ~/.local
+make install PREFIX=/some/where   # or somewhere else
+```
+
+This puts the binary in `bin` and the Lua files, editor plugins and agent skill
+in `share/rexide`. Keep the two together: `rexide setup` finds the Lua files
+from the binary's path. Make sure that `~/.local/bin` is on your PATH. `make
+uninstall` removes both.
+
+To work on rexide, run `make` and then `./rexide setup`, which points the config
+at the checkout. `make test` runs the Go tests, `make test-editors` runs the Lua
+and editor plugin tests, and `nix develop` has Go and the other tools.
 
 ## Use
 

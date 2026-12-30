@@ -8,15 +8,18 @@
 
   outputs = { self, nixpkgs, ... }:
     let
+      # nixpkgs unstable has dropped x86_64-darwin; Intel Macs use the release binaries
       systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      version = "0.2.0";
+      # one version, kept in version.lua; a Go test checks that the binary agrees
+      version = builtins.head
+        (builtins.match ".*\nreturn \"([^\"]+)\".*" (builtins.readFile ./lua/rexide/picker/version.lua));
 
       # the source without build outputs, caches and editor files
       src = pkgs: pkgs.lib.fileset.toSource {
         root = ./.;
         fileset = pkgs.lib.fileset.unions [
-          ./go.mod ./go.sum ./cmd ./internal ./lua ./nvim ./vim ./test ./skills ./licenses
+          ./Makefile ./LICENSE ./go.mod ./go.sum ./cmd ./internal ./lua ./nvim ./vim ./test ./skills ./licenses
         ];
       };
 
@@ -31,8 +34,9 @@
           vendorHash = "sha256-vP1KUfvFgw61N7Ds+PemtNmlLsLf5vlVHzSD3aFoYCA=";
           subPackages = [ "cmd/rexide" ];
           nativeBuildInputs = [ pkgs.makeWrapper ];
-          # the version the block checks the server against
-          ldflags = [ "-s" "-w" "-X github.com/alexrlocke/rexide/internal/server.Version=${version}" ];
+          ldflags = [ "-s" "-w" ];
+          # the flake's checks run the tests; installing doesn't wait for them
+          doCheck = false;
           nativeCheckInputs = [ pkgs.ripgrep pkgs.bat pkgs.git ];
           checkPhase = ''
             runHook preCheck
@@ -40,23 +44,15 @@
             runHook postCheck
           '';
           postInstall = ''
-            mkdir -p $out/share/rexide
-            # the Rex config side and the block (require("rexide.picker"))
-            cp -r lua $out/share/rexide/lua
-            echo 'return "${version}"' > $out/share/rexide/lua/rexide/picker/version.lua
-            # the editor plugins, and the agent skill
-            mkdir -p $out/share/rexide/nvim $out/share/rexide/vim
-            cp -r nvim/lua $out/share/rexide/nvim/lua
-            cp -r vim/autoload vim/plugin $out/share/rexide/vim/
-            cp -r skills $out/share/rexide/skills
-            # the licences of the code that rexide adapts
-            cp -r licenses $out/share/rexide/licenses
+            make install-share PREFIX=$out
             # rg lists files and greps, bat colours previews; find, grep and
             # plain text are the fallbacks
             wrapProgram $out/bin/rexide --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.ripgrep pkgs.bat ]}
           '';
           meta = {
             description = "A fast, configurable fuzzy picker for Rex";
+            homepage = "https://github.com/alexrlocke/rexide";
+            license = pkgs.lib.licenses.mit;
             mainProgram = "rexide";
             platforms = systems;
           };
@@ -65,9 +61,13 @@
     {
       packages = forAllSystems (pkgs: { default = package pkgs; });
 
-      # `nix flake check`: builds and runs the Go tests
-      checks = forAllSystems (pkgs: { default = self.packages.${pkgs.stdenv.hostPlatform.system}.default; });
+      # `nix flake check`: builds the package and runs the Go tests
+      checks = forAllSystems (pkgs: {
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs { doCheck = true; };
+      });
 
+      # adds pkgs.rexide; uses this flake's build so the user's nixpkgs
+      # doesn't need Go 1.27
       overlays.default = final: prev: {
         rexide = self.packages.${final.stdenv.hostPlatform.system}.default;
       };

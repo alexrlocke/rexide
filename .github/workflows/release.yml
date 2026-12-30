@@ -1,0 +1,108 @@
+name: release
+
+# Push a tag like v0.2.0 to build every target and publish a GitHub Release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  # all of CI's tests, on every OS
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # the flake's Go, the same one CI tests with
+      - uses: cachix/install-nix-action@v31
+
+      # a Go test checks that the binary has the same version
+      - name: Check tag matches version.lua
+        run: |
+          version=$(sed -n 's/^return "\(.*\)"$/\1/p' lua/rexide/picker/version.lua)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match version.lua version $version" >&2
+            exit 1
+          fi
+
+      # Go cross-compiles everything from one Linux runner. Without cgo the
+      # Linux binaries are static and run on any distro.
+      - name: Build
+        run: nix develop -c make dist
+
+      # Signs each tarball with minisign, like Zig and Ghostty releases.
+      # Secrets: MINISIGN_SECRET_KEY (the contents of the secret key file)
+      # and MINISIGN_PASSWORD (its password).
+      - name: Sign
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
+          for f in dist/rexide-*.tar.gz; do
+            printf '%s' "$MINISIGN_PASSWORD" |
+              minisign -S -s "$key" -m "$f" -t "rexide $GITHUB_REF_NAME $(basename "$f")"
+          done
+
+      # Checks the signatures against the public key install.sh trusts, so a
+      # release can't ship signed with a key users won't accept.
+      - name: Verify signatures
+        run: |
+          pubkey=$(sed -n 's/^pubkey="\(.*\)"$/\1/p' install.sh)
+          for f in dist/rexide-*.tar.gz; do
+            minisign -V -q -P "$pubkey" -m "$f"
+          done
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+
+  # Fills in .github/homebrew/rexide.rb for this release and copies it to
+  # alexrlocke/homebrew-tap. If it fails, the release is still out: fix the
+  # cause and re-run this job.
+  # Secret: HOMEBREW_TAP_TOKEN, a token that can push to the tap.
+  homebrew:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: alexrlocke/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Update the formula
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --pattern checksums.txt
+          mkdir -p tap/Formula
+          cp .github/homebrew/rexide.rb tap/Formula/rexide.rb
+          .github/update-homebrew-formula.sh "$GITHUB_REF_NAME" checksums.txt tap/Formula/rexide.rb
+
+      - name: Push it to the tap
+        working-directory: tap
+        run: |
+          git add Formula/rexide.rb
+          if git diff --cached --quiet; then
+            echo "the formula is already at $GITHUB_REF_NAME"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(rexide): update to $GITHUB_REF_NAME"
+          git push

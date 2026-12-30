@@ -11,7 +11,9 @@ rexide can send the files you pick to an editor or a coding agent:
 
 ## Set up the plugins
 
-The plugins come with rexide, in `share/rexide`.
+The plugins come with rexide, in `share/rexide`: `~/.local/share/rexide` if you used
+the install script or `make install`, `$(brew --prefix)/share/rexide` with
+Homebrew, or `~/.nix-profile/share/rexide` after `nix profile install`.
 
 **Neovim and [neorex](https://github.com/alexrlocke/neorex):** add
 `share/rexide/nvim` to the runtimepath and call `setup`. neorex needs a release
