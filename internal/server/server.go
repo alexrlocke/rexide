@@ -35,7 +35,8 @@ import (
 )
 
 // Version is the version of the server. The picker block restarts a server
-// whose version differs from its own. Release builds set it with -ldflags.
+// whose version differs from its own. When you change it, change version.lua too:
+// the flake reads the version from there.
 var Version = "0.2.0"
 
 // Options configures a server.
