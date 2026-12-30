@@ -258,6 +258,7 @@ These are the styles:
 | `selected` | The current row |
 | `marked` | The marker beside selected items |
 | `prompt`, `counter`, `hint`, `notice` | The prompt, the number of matches, what Enter does and short messages |
+| `target` | What Enter does, after you change where the items go |
 | `title` | The heading of the list of keys |
 | `linenr`, `cursorline` | Line numbers and the highlighted line in the preview |
 

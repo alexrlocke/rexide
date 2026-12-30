@@ -318,7 +318,9 @@ local function draw_status(frame, c, b)
 		if width(hint) + 2 + width(with_help) <= b.w then right = with_help end
 	end
 	hint = trunc(hint, b.w - width(right) - 2)
-	frame:print(b.x, b.y, style(c.theme, c.notice and "notice" or "hint")(hint))
+	-- Stand out when Enter doesn't do what it does by default.
+	local name = c.notice and "notice" or c.target and "target" or "hint"
+	frame:print(b.x, b.y, style(c.theme, name)(hint))
 	frame:print(b.x + math.max(0, b.w - width(right)), b.y, style(c.theme, "counter")(right))
 end
 

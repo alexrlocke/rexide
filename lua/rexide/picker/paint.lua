@@ -26,6 +26,7 @@ local theme = {
 	prompt = { fg = 5, bold = true },
 	counter = { fg = grey },
 	hint = { fg = grey },
+	target = { fg = 4 },
 	selected = { bg = highlight },
 	marked = { fg = 2, bold = true },
 	cursorline = { bg = highlight },
